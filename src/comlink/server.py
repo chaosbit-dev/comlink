@@ -291,13 +291,10 @@ async def _tally_counts(
     imap: ImapConnectionManager,
     *,
     folder: str,
-    unread_only: bool,
-    since: str | None,
-    before: str | None,
+    criteria: list[Any],
     group_by: str,
 ) -> tuple[str, int, int, Counter[str]]:
     """(clean folder name, total matched, scanned, counts by key) for one address."""
-    criteria = build_search_criteria(unread_only=unread_only, since=since, before=before)
     clean_name, total, rows = await imap.fetch_tally_data(
         folder, criteria, keys=_TALLY_FETCH[group_by], cap=MAX_TALLY_MESSAGES
     )
@@ -343,13 +340,9 @@ async def tally_messages_impl(
     top: int = 50,
 ) -> dict[str, Any]:
     _check_group_by(group_by)
+    criteria = build_search_criteria(unread_only=unread_only, since=since, before=before)
     clean_name, total, scanned, counts = await _tally_counts(
-        imap,
-        folder=folder,
-        unread_only=unread_only,
-        since=since,
-        before=before,
-        group_by=group_by,
+        imap, folder=folder, criteria=criteria, group_by=group_by
     )
     return _tally_result(
         folder=clean_name,
@@ -375,16 +368,12 @@ async def tally_messages_fanout_impl(
 ) -> dict[str, Any]:
     """tally_messages across every address: full counts are summed, then top is applied."""
     _check_group_by(group_by)
+    # Validated once, before fanning out: a bad date must refuse, not become a
+    # per-address error beside an empty, valid-looking tally.
+    criteria = build_search_criteria(unread_only=unread_only, since=since, before=before)
 
     async def op(imap: ImapConnectionManager) -> Any:
-        return await _tally_counts(
-            imap,
-            folder=folder,
-            unread_only=unread_only,
-            since=since,
-            before=before,
-            group_by=group_by,
-        )
+        return await _tally_counts(imap, folder=folder, criteria=criteria, group_by=group_by)
 
     results, errors = await _fan_out(settings, pool, op)
     merged: Counter[str] = Counter()
@@ -392,7 +381,9 @@ async def tally_messages_fanout_impl(
     capped = False
     clean_name = folder
     for name, address_total, address_scanned, counts in results.values():
-        clean_name = name  # the resolved name; every address resolves the same folder
+        # Addresses are separate mailboxes of one Bridge account holder and name their
+        # folders alike; the last resolved name is reported.
+        clean_name = name
         total += address_total
         scanned += address_scanned
         capped = capped or address_total > MAX_TALLY_MESSAGES
@@ -1434,8 +1425,9 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
         `since`/`before` are ISO dates. `group_by` is sender (mailbox@host,
         lowercased), domain, or list_id (the List-Id header). Returns the `top`
         groups (default 50, max 200) by count, plus `other_count` for the rest.
-        Scans at most the newest 5000 matches (`capped` says so). With several
-        addresses configured, omit `address` to sum across all of them.
+        Scans at most the newest 5000 matches (`capped` says so); `scanned` counts
+        matches selected, so a message deleted mid-scan lands under (unknown)/(none).
+        With several addresses configured, omit `address` to sum across all of them.
         """
         if pool.multi and not (address and address.strip()):
             return _dump(

@@ -307,3 +307,19 @@ def multi_password_dir_settings(tmp_path: Path) -> Any:
     return make_settings(
         username="", password=None, accounts=",".join(ADDRS[:2]), password_dir=tmp_path
     )
+
+
+class TestInvalidDatesRefuse:
+    @pytest.mark.parametrize("field", ["since", "before"])
+    async def test_fanout_impl_raises(self, field: str) -> None:
+        settings, pool = fake_pool({ADDRS[0]: FakeTallyManager([]), ADDRS[1]: FakeTallyManager([])})
+        kwargs: dict[str, Any] = {field: "yesterday"}
+        with pytest.raises(ComlinkError, match="ISO date"):
+            await tally_messages_fanout_impl(settings, pool, **kwargs)
+
+    async def test_wrapper_multi_is_an_error(self, bridge: FakeBridgeState, tmp_path: Path) -> None:
+        settings = multi_password_dir_settings(tmp_path)
+        async with Client(create_server(settings)) as client:
+            result = await client.call_tool("proton_tally_messages", {"since": "yesterday"})
+        assert result.is_error
+        assert "ISO date" in "".join(getattr(b, "text", "") for b in result.content)
