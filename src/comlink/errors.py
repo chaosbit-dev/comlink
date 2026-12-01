@@ -131,7 +131,17 @@ class UidStale(ComlinkError):
     """UIDVALIDITY changed; cached UIDs are no longer meaningful."""
 
     @classmethod
-    def for_folder(cls, folder: str) -> UidStale:
+    def for_folder(
+        cls, folder: str, *, echoed: int | None = None, current: int | None = None
+    ) -> UidStale:
+        """Whole-call refusal; with *echoed*/*current* it names the token change."""
+        if echoed is not None and current is not None:
+            return cls(
+                f"UID set is stale for {folder}: UIDVALIDITY changed from {echoed} to "
+                f"{current}, so the UIDs you hold may now name different messages. No "
+                "message was touched. Re-run proton_list_messages / "
+                "proton_search_messages and retry with the fresh UIDs and uidvalidity."
+            )
         return cls(
             f"UID set is stale for {folder} (UIDVALIDITY changed). Re-run "
             "proton_list_messages and retry with fresh UIDs."

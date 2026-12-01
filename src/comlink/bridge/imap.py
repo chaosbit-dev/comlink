@@ -67,6 +67,17 @@ _MARK_OPS: dict[MarkAction, tuple[bytes, bool]] = {
 }
 
 
+def _uidvalidity(select_info: Any) -> int:
+    """Read UIDVALIDITY from an imapclient ``select_folder`` response (§3.5)."""
+    value = select_info.get(b"UIDVALIDITY") if isinstance(select_info, dict) else None
+    if not isinstance(value, int):
+        raise ComlinkError(
+            "The IMAP server did not report UIDVALIDITY for the selected mailbox, so "
+            "UIDs cannot be validated. No message was touched."
+        )
+    return value
+
+
 # ---------------------------------------------------------------------------
 # Mailbox-name mapping (§3.1)
 # ---------------------------------------------------------------------------
@@ -308,38 +319,41 @@ class ImapConnectionManager:
 
     async def fetch_summary_page(
         self, folder: str, criteria: list[Any], *, limit: int, offset: int
-    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
+    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]], int]:
         """Search one mailbox and fetch one page of summaries, newest-first.
 
         Resolution, SELECT, SEARCH, and FETCH all happen within a single locked
         call so UIDs are only ever used inside the selection that produced them
-        (§3.5). Returns (clean folder name, total matches, page of fetch data).
+        (§3.5). Returns (clean folder name, total matches, page of fetch data,
+        the folder's UIDVALIDITY — the caller echoes it back on write ops).
         """
 
-        def op(client: Any) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
+        def op(client: Any) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]], int]:
             entry = self._resolve_sync(client, folder)
-            client.select_folder(entry.raw, readonly=True)
+            uidvalidity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
             uids = sorted(client.search(criteria), reverse=True)
             total = len(uids)
             page_uids = uids[offset : offset + limit]
             fetched: dict[int, dict[bytes, Any]] = (
                 client.fetch(page_uids, SUMMARY_FETCH_KEYS) if page_uids else {}
             )
-            return entry.name, total, [(uid, fetched.get(uid, {})) for uid in page_uids]
+            page = [(uid, fetched.get(uid, {})) for uid in page_uids]
+            return entry.name, total, page, uidvalidity
 
         return await self._call(op)
 
     async def search_mailboxes(
         self, criteria: list[Any], *, folder: str | None, cap: int
-    ) -> list[tuple[str, int, dict[bytes, Any]]]:
+    ) -> list[tuple[str, int, dict[bytes, Any], int]]:
         """Search sequentially across mailboxes, returning fetch data per hit.
 
         Default scope is every real folder and system mailbox, **excluding All
         Mail** (§3.2 — it is a virtual view that would duplicate every hit) and
         excluding labels (labelled messages already live in a real folder).
+        Each hit is (folder name, uid, fetch data, that folder's UIDVALIDITY).
         """
 
-        def op(client: Any) -> list[tuple[str, int, dict[bytes, Any]]]:
+        def op(client: Any) -> list[tuple[str, int, dict[bytes, Any], int]]:
             if folder is not None:
                 targets = [self._resolve_sync(client, folder)]
             else:
@@ -348,12 +362,12 @@ class ImapConnectionManager:
                     for entry in self._list_entries_sync(client)
                     if entry.kind == "folder" or (entry.kind == "system" and entry.name != ALL_MAIL)
                 ]
-            results: list[tuple[str, int, dict[bytes, Any]]] = []
+            results: list[tuple[str, int, dict[bytes, Any], int]] = []
             for entry in targets:
                 if len(results) >= cap:
                     break
                 try:
-                    client.select_folder(entry.raw, readonly=True)
+                    uidvalidity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
                     uids = sorted(client.search(criteria), reverse=True)
                 except imaplib.IMAP4.error:
                     continue
@@ -362,17 +376,22 @@ class ImapConnectionManager:
                 if not page_uids:
                     continue
                 fetched: dict[int, dict[bytes, Any]] = client.fetch(page_uids, SUMMARY_FETCH_KEYS)
-                results.extend((entry.name, uid, fetched.get(uid, {})) for uid in page_uids)
+                results.extend(
+                    (entry.name, uid, fetched.get(uid, {}), uidvalidity) for uid in page_uids
+                )
             return results
 
         return await self._call(op)
 
-    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any]:
-        """Fetch one full message body (BODY.PEEK — never sets ``\\Seen``)."""
+    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any, int]:
+        """Fetch one full message body (BODY.PEEK — never sets ``\\Seen``).
 
-        def op(client: Any) -> tuple[str, bytes, Any]:
+        Returns (folder name, raw body, flags, the folder's UIDVALIDITY).
+        """
+
+        def op(client: Any) -> tuple[str, bytes, Any, int]:
             entry = self._resolve_sync(client, folder)
-            client.select_folder(entry.raw, readonly=True)
+            uidvalidity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
             fetched: dict[int, dict[bytes, Any]] = client.fetch([uid], [b"BODY.PEEK[]", b"FLAGS"])
             data = fetched.get(uid)
             body = data.get(b"BODY[]") if data else None
@@ -381,7 +400,7 @@ class ImapConnectionManager:
                 # UID is stale (UIDVALIDITY changed, §3.5) rather than merely a bad
                 # number. Map to UidStale guidance — §8 canonical message.
                 raise UidStale.for_folder(entry.name)
-            return entry.name, body, (data or {}).get(b"FLAGS", ())
+            return entry.name, body, (data or {}).get(b"FLAGS", ()), uidvalidity
 
         return await self._call(op)
 
@@ -396,24 +415,29 @@ class ImapConnectionManager:
     # \Deleted source copies. expunge() is never called anywhere in this codebase.
 
     @staticmethod
+    def _check_uidvalidity(source: MailboxEntry, select_info: Any, echoed: int) -> None:
+        """Refuse the whole call if the caller's UIDVALIDITY is not the folder's now.
+
+        UIDs are only meaningful under the UIDVALIDITY they were read with (§3.5).
+        Runs straight after SELECT and before any FETCH, COPY or STORE, so a stale
+        token touches no message — including when a stale UID still exists and now
+        names a different message, which the presence check cannot detect.
+        """
+        current = _uidvalidity(select_info)
+        if current != echoed:
+            raise UidStale.for_folder(source.name, echoed=echoed, current=current)
+
+    @staticmethod
     def _present_uids(client: Any, uids: list[int]) -> set[int]:
         """Return the subset of *uids* that exist in the currently selected mailbox.
 
-        A freshly re-selected mailbox is the only context in which the caller's UIDs
-        are meaningful (§3.5). A UID the caller learned from an earlier list/search
-        whose UIDVALIDITY context is now stale (Bridge restart/resync) will simply be
-        absent from this FETCH — the calling write op maps that absence to UidStale
-        guidance and performs no mutation against any other UID. The FETCH precedes
-        every mutation, so a connection drop here replays safely via _call_sync.
-
-        # DESIGN-GAP (Open Question A — minimal scheme only): this presence check
-        # detects a stale UID that is now *absent*, but CANNOT detect a stale UID
-        # whose number now coincidentally maps to a DIFFERENT existing message after
-        # a UIDVALIDITY change — that op would still act on the wrong message. That
-        # residual-corruption risk is closed only by the deferred richer scheme:
-        # returning the UIDVALIDITY token in list/search responses and requiring the
-        # caller to echo it back on write ops for true cross-call validation. That is
-        # a response-schema change, deferred to a later epic.
+        This is a presence check only. It cannot tell that a UID now names a
+        *different* message after a UIDVALIDITY change; that is closed by
+        ``_check_uidvalidity``, which every write op calls on the freshly selected
+        mailbox before reaching here. A UID absent from this FETCH is mapped by the
+        calling write op to UidStale guidance, with no mutation against any other
+        UID. The FETCH precedes every mutation, so a connection drop here replays
+        safely via _call_sync.
         """
         if not uids:
             return set()
@@ -520,7 +544,9 @@ class ImapConnectionManager:
                 result.succeeded.append(uid)
         return result
 
-    async def move_messages(self, source: str, destination: str, uids: list[int]) -> BatchResult:
+    async def move_messages(
+        self, source: str, destination: str, uids: list[int], *, uidvalidity: int
+    ) -> BatchResult:
         """Move messages from *source* into *destination* (a folder, never a label).
 
         Rejects label destinations before any server call (§3.3): "moving" into a
@@ -533,12 +559,15 @@ class ImapConnectionManager:
             dest_entry = self._resolve_in(entries, destination)
             if dest_entry.kind == "label":
                 raise InvalidTarget.label_move(dest_entry.name)
-            client.select_folder(source_entry.raw, readonly=False)
+            info = client.select_folder(source_entry.raw, readonly=False)
+            self._check_uidvalidity(source_entry, info, uidvalidity)
             return self._copy_and_mark_deleted(client, source_entry, dest_entry.raw, uids)
 
         return await self._call(op)
 
-    async def mark_messages(self, folder: str, uids: list[int], mark: MarkAction) -> BatchResult:
+    async def mark_messages(
+        self, folder: str, uids: list[int], mark: MarkAction, *, uidvalidity: int
+    ) -> BatchResult:
         """Add or remove the \\Seen / \\Flagged flag on *uids*. Idempotent.
 
         A UID absent from the freshly re-selected mailbox is reported as a per-UID
@@ -550,7 +579,8 @@ class ImapConnectionManager:
 
         def op(client: Any) -> BatchResult:
             entry = self._resolve_sync(client, folder)
-            client.select_folder(entry.raw, readonly=False)
+            info = client.select_folder(entry.raw, readonly=False)
+            self._check_uidvalidity(entry, info, uidvalidity)
             result = BatchResult(folder=entry.name)
             present = self._present_uids(client, uids)
             for uid in uids:
@@ -575,7 +605,9 @@ class ImapConnectionManager:
 
         return await self._call(op)
 
-    async def move_to_trash(self, folder: str, uids: list[int]) -> BatchResult:
+    async def move_to_trash(
+        self, folder: str, uids: list[int], *, uidvalidity: int
+    ) -> BatchResult:
         """Delete = move to Trash (§7.3). Refuses to delete from Trash or Spam."""
 
         def op(client: Any) -> BatchResult:
@@ -584,7 +616,8 @@ class ImapConnectionManager:
             if source_entry.kind == "system" and source_entry.name in PROTECTED_FROM_DELETE:
                 raise InvalidTarget.delete_from_protected(source_entry.name)
             trash_entry = self._resolve_in(entries, TRASH)
-            client.select_folder(source_entry.raw, readonly=False)
+            info = client.select_folder(source_entry.raw, readonly=False)
+            self._check_uidvalidity(source_entry, info, uidvalidity)
             return self._copy_and_mark_deleted(client, source_entry, trash_entry.raw, uids)
 
         return await self._call(op)

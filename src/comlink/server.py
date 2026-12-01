@@ -241,16 +241,20 @@ async def list_messages_impl(
 ) -> dict[str, Any]:
     limit, offset = clamp_pagination(limit, offset)
     criteria = build_search_criteria(unread_only=unread_only, since=since)
-    clean_name, total, page = await imap.fetch_summary_page(
+    clean_name, total, page, uidvalidity = await imap.fetch_summary_page(
         folder, criteria, limit=limit, offset=offset
     )
     messages = [
-        summary_from_fetch(uid, clean_name, data).model_dump(by_alias=True) for uid, data in page
+        summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity).model_dump(
+            by_alias=True
+        )
+        for uid, data in page
     ]
     return {
         # §7.2: subjects/sender names/recipients in the summaries are untrusted input.
         "untrusted_content": UNTRUSTED_SUMMARY_BANNER,
         "folder": clean_name,
+        "uidvalidity": uidvalidity,
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -306,7 +310,8 @@ async def search_messages_impl(
     criteria = _search_criteria(query, from_, to, subject, since, before, unread_only, flagged_only)
     hits = await imap.search_mailboxes(criteria, folder=folder, cap=MAX_SEARCH_RESULTS)
     summaries: list[MessageSummary] = [
-        summary_from_fetch(uid, clean_name, data) for clean_name, uid, data in hits
+        summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity)
+        for clean_name, uid, data, uidvalidity in hits
     ]
     summaries.sort(key=lambda summary: _date_sort_key(summary.date), reverse=True)
     page = summaries[offset : offset + limit]
@@ -334,10 +339,11 @@ async def get_message_impl(
     include_headers: bool = False,
     prefer_html: bool = False,
 ) -> dict[str, Any]:
-    clean_name, raw, flags = await imap.fetch_raw_message(folder, uid)
+    clean_name, raw, flags, uidvalidity = await imap.fetch_raw_message(folder, uid)
     detail = detail_from_message(
         raw,
         uid=uid,
+        uidvalidity=uidvalidity,
         folder=clean_name,
         flags=flags,
         prefer_html=prefer_html,
@@ -465,10 +471,12 @@ async def list_messages_fanout_impl(
     results, errors = await _fan_out(settings, pool, op)
     total = 0
     merged: list[tuple[tuple[float, int, int], str, MessageSummary]] = []
-    for order, (address, (clean_name, address_total, page)) in enumerate(results.items()):
+    for order, (address, (clean_name, address_total, page, uidvalidity)) in enumerate(
+        results.items()
+    ):
         total += address_total
         for uid, data in page:
-            summary = summary_from_fetch(uid, clean_name, data)
+            summary = summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity)
             merged.append((_merge_key(summary, order, uid), address, summary))
     merged.sort(key=lambda item: item[0])
     reachable = min(total, MAX_SEARCH_RESULTS)
@@ -519,8 +527,8 @@ async def search_messages_fanout_impl(
     results, errors = await _fan_out(settings, pool, op)
     merged: list[tuple[tuple[float, int, int], str, MessageSummary]] = []
     for order, (address, hits) in enumerate(results.items()):
-        for clean_name, uid, data in hits:
-            summary = summary_from_fetch(uid, clean_name, data)
+        for clean_name, uid, data, uidvalidity in hits:
+            summary = summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity)
             merged.append((_merge_key(summary, order, uid), address, summary))
     merged.sort(key=lambda item: item[0])
     found = len(merged)
@@ -567,9 +575,12 @@ async def move_messages_impl(
     uids: list[int],
     source_folder: str,
     destination_folder: str,
+    uidvalidity: int,
 ) -> dict[str, Any]:
     _require_uids(uids)
-    result = await imap.move_messages(source_folder, destination_folder, uids)
+    result = await imap.move_messages(
+        source_folder, destination_folder, uids, uidvalidity=uidvalidity
+    )
     payload = result.model_dump()
     payload["destination"] = destination_folder
     return payload
@@ -581,9 +592,10 @@ async def mark_messages_impl(
     uids: list[int],
     folder: str,
     mark: MarkAction,
+    uidvalidity: int,
 ) -> dict[str, Any]:
     _require_uids(uids)
-    result = await imap.mark_messages(folder, uids, mark)
+    result = await imap.mark_messages(folder, uids, mark, uidvalidity=uidvalidity)
     payload = result.model_dump()
     payload["mark"] = mark
     return payload
@@ -595,11 +607,12 @@ async def delete_messages_impl(
     *,
     uids: list[int],
     folder: str,
+    uidvalidity: int,
     address: str | None = None,
 ) -> dict[str, Any]:
     _require_uids(uids)
     # move_to_trash raises (no audit entry) when refusing a protected source (§7.3).
-    result = await imap.move_to_trash(folder, uids)
+    result = await imap.move_to_trash(folder, uids, uidvalidity=uidvalidity)
     # Exactly one audit entry per successful delete call (§5, §7.5).
     append_audit(
         settings,
@@ -701,7 +714,9 @@ async def _build_outgoing(
     in_reply_to: str | None = None
     references: str | None = None
     if in_reply_to_uid is not None and in_reply_to_folder is not None:
-        _clean, raw, _flags = await imap.fetch_raw_message(in_reply_to_folder, in_reply_to_uid)
+        _clean, raw, _flags, _uidvalidity = await imap.fetch_raw_message(
+            in_reply_to_folder, in_reply_to_uid
+        )
         reply = reply_headers_from(raw)
         in_reply_to = reply.in_reply_to
         references = reply.references
@@ -1148,6 +1163,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             uids: list[int],
             source_folder: str,
             destination_folder: str,
+            uidvalidity: int,
             address: str | None = None,
         ) -> str:
             """Move messages from one folder to another (max 50 UIDs per call).
@@ -1155,7 +1171,10 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             The destination must be a folder, not a label — "moving" into a label is
             really applying it (use a Proton client). Returns per-UID success/failure
             so partial moves are visible. UIDs come from proton_list_messages /
-            proton_search_messages and are only valid for the folder they were read from.
+            proton_search_messages and are only valid for the folder they were read from,
+            under the `uidvalidity` returned with them: pass that `uidvalidity` (of
+            `source_folder`) back unchanged. If Bridge has since reassigned UIDs the call
+            is refused and nothing is moved; re-list and retry.
             """
             return _dump(
                 await on_account(
@@ -1166,6 +1185,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                         uids=uids,
                         source_folder=source_folder,
                         destination_folder=destination_folder,
+                        uidvalidity=uidvalidity,
                     ),
                 )
             )
@@ -1175,19 +1195,22 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             uids: list[int],
             folder: str,
             mark: MarkAction,
+            uidvalidity: int,
             address: str | None = None,
         ) -> str:
             """Mark messages read/unread or flagged/unflagged (idempotent, max 50 UIDs).
 
-            `mark` is one of: read, unread, flagged, unflagged. Returns per-UID
-            success/failure.
+            `mark` is one of: read, unread, flagged, unflagged. UIDs and `uidvalidity`
+            go together: pass back the `uidvalidity` returned with the UIDs by
+            proton_list_messages / proton_search_messages; a mismatch refuses the call
+            and marks nothing. Returns per-UID success/failure.
             """
             return _dump(
                 await on_account(
                     pool,
                     address,
                     lambda manager: mark_messages_impl(
-                        manager, uids=uids, folder=folder, mark=mark
+                        manager, uids=uids, folder=folder, mark=mark, uidvalidity=uidvalidity
                     ),
                 )
             )
@@ -1196,13 +1219,16 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
         async def proton_delete_messages(
             uids: list[int],
             folder: str,
+            uidvalidity: int,
             address: str | None = None,
         ) -> str:
             """Delete messages by moving them to Trash (max 50 UIDs per call).
 
             Delete is soft: messages move to Trash, never expunged. Deleting *from*
-            Trash or Spam is refused — empty those from a Proton client. Every delete
-            is recorded in the audit log. Returns per-UID success/failure.
+            Trash or Spam is refused — empty those from a Proton client. UIDs and
+            `uidvalidity` go together: pass back the `uidvalidity` returned with the
+            UIDs; a mismatch refuses the call and deletes nothing. Every delete is
+            recorded in the audit log. Returns per-UID success/failure.
             """
             resolved, imap = pool.resolve(address)
             return _dump(
@@ -1215,6 +1241,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                         manager,
                         uids=uids,
                         folder=folder,
+                        uidvalidity=uidvalidity,
                         # Audit the address only in split mode (legacy entries unchanged).
                         address=resolved if pool.multi else None,
                     ),

@@ -220,7 +220,9 @@ def _leaf_is_attachment(leaf: tuple[object, ...]) -> bool:
     return False
 
 
-def summary_from_fetch(uid: int, folder: str, data: dict[bytes, Any]) -> MessageSummary:
+def summary_from_fetch(
+    uid: int, folder: str, data: dict[bytes, Any], *, uidvalidity: int
+) -> MessageSummary:
     """Build a MessageSummary from an imapclient FETCH response item
     (ENVELOPE, FLAGS, RFC822.SIZE, BODYSTRUCTURE)."""
     envelope = data.get(b"ENVELOPE")
@@ -230,6 +232,7 @@ def summary_from_fetch(uid: int, folder: str, data: dict[bytes, Any]) -> Message
     return MessageSummary.model_validate(
         {
             "uid": uid,
+            "uidvalidity": uidvalidity,
             "folder": folder,
             "from": _first_or_empty(
                 format_envelope_addresses(getattr(envelope, "from_", None) or ())
@@ -355,6 +358,7 @@ def detail_from_message(
     raw: bytes,
     *,
     uid: int,
+    uidvalidity: int,
     folder: str,
     flags: object,
     prefer_html: bool = False,
@@ -372,6 +376,7 @@ def detail_from_message(
     return MessageDetail.model_validate(
         {
             "uid": uid,
+            "uidvalidity": uidvalidity,
             "folder": folder,
             "from": _first_or_empty(_address_list(msg, "From")),
             "to": _address_list(msg, "To"),
