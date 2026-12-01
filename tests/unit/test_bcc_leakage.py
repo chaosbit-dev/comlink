@@ -1,8 +1,9 @@
 """Bcc-leakage attacks (§6).
 
-Bcc recipients must receive the message (present in the SMTP envelope) but the
-serialized message MUST NOT carry a Bcc header on EITHER path (draft APPEND or
-send). A hostile compose must not surface Bcc to To/Cc recipients.
+Bcc recipients must receive the message (present in the SMTP envelope) but a SENT
+message MUST NOT carry a Bcc header. A saved draft is the one exception: it carries
+a Bcc header so Brandon sees every recipient when he approves it, and send_draft
+strips it into the envelope. A hostile compose must not surface Bcc to To/Cc recipients.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ _SECRET_BCC = "whistleblower@chaosbit.dev"
 
 
 class TestBccLeakage:
-    async def test_draft_bytes_have_no_bcc_header(self) -> None:
+    async def test_draft_bytes_carry_bcc_header_for_review(self) -> None:
         settings = make_settings(username="brandon@chaosbit.dev")
         manager = _FakeDraftManager()
         await save_draft_impl(
@@ -66,15 +67,13 @@ class TestBccLeakage:
             body_text="x",
         )
         raw = manager.appended[0][0]
-        lowered = raw.lower()
-        assert b"bcc:" not in lowered
-        assert _SECRET_BCC.encode() not in raw
+        assert b"Bcc: " + _SECRET_BCC.encode() in raw
 
 
 class TestDraftBccDataLossWarning:
-    async def test_draft_with_bcc_reports_dropped_and_serializes_no_header(self) -> None:
-        # Crosshair #4: a draft has no envelope and Bcc is never serialized, so Bcc
-        # recipients are dropped — surfaced explicitly, never silently lost.
+    async def test_draft_with_bcc_reports_dropped_when_bridge_keep_is_unconfirmed(self) -> None:
+        # Crosshair #4: with no read-back confirming Bridge kept the Bcc header, the
+        # Bcc recipients are reported dropped — surfaced explicitly, never silently lost.
         settings = make_settings(username="brandon@chaosbit.dev")
         manager = _FakeDraftManager()
         payload = await save_draft_impl(
@@ -87,8 +86,7 @@ class TestDraftBccDataLossWarning:
         )
         assert payload["bcc_dropped"] == [_SECRET_BCC, "second@chaosbit.dev"]
         raw = manager.appended[0][0]
-        assert b"bcc:" not in raw.lower()
-        assert _SECRET_BCC.encode() not in raw
+        assert b"Bcc: " + _SECRET_BCC.encode() in raw
 
     async def test_draft_without_bcc_reports_empty_list(self) -> None:
         settings = make_settings(username="brandon@chaosbit.dev")

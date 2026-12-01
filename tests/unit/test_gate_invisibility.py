@@ -38,6 +38,7 @@ class TestGateInvisibility:
     ) -> None:
         names = await _tool_names(**overrides)
         assert "proton_send_message" not in names
+        assert "proton_send_draft" not in names
 
     async def test_no_send_capable_tool_leaks_when_gate_off(self) -> None:
         # Only proton_save_draft should be the compose path with the gate off;
@@ -46,11 +47,11 @@ class TestGateInvisibility:
         send_like = {n for n in names if "send" in n.lower()}
         assert send_like == set()
 
-    async def test_exactly_one_extra_tool_appears_when_gate_flips_on(self) -> None:
+    async def test_exactly_the_send_tools_appear_when_gate_flips_on(self) -> None:
         off = await _tool_names(allow_send=False, send_allowlist="*@chaosbit.dev")
         on = await _tool_names(allow_send=True, send_allowlist="*@chaosbit.dev")
-        # Flipping the gate adds exactly proton_send_message, nothing else.
-        assert on - off == {"proton_send_message"}
+        # Flipping the gate adds exactly the two send tools, nothing else.
+        assert on - off == {"proton_send_message", "proton_send_draft"}
         assert off - on == set()
 
     async def test_gate_decision_ignores_allowlist_presence(self) -> None:

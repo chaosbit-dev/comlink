@@ -150,6 +150,11 @@ class FakeIMAPClient:
                 raw = self.state.raw_messages.get((self.selected, uid))
                 if raw is not None:
                     result[uid] = {b"BODY[]": raw, b"FLAGS": (b"\\Seen",)}
+            elif b"BODY.PEEK[HEADER]" in keys:
+                raw = self.state.raw_messages.get((self.selected, uid))
+                if raw is not None:
+                    head = raw.split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
+                    result[uid] = {b"BODY[HEADER]": head + b"\r\n\r\n"}
             elif b"ENVELOPE" in keys:
                 envelope = self.state.envelopes.get((self.selected, uid))
                 if envelope is not None:

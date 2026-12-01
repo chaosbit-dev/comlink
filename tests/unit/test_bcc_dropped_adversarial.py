@@ -1,7 +1,8 @@
 """Adversarial attacks on DraftCreated.bcc_dropped semantics (§6, Epic 4).
 
-A draft has no SMTP envelope and build_message never serializes a Bcc header, so
-Bcc recipients on a draft are DROPPED and surfaced via bcc_dropped. Wrecker probes
+A saved draft carries a Bcc header (so Brandon sees every recipient when he approves
+it), but when Bridge's keeping of that header cannot be confirmed (no read-back here),
+Bcc recipients are treated as DROPPED and surfaced via bcc_dropped. Wrecker probes
 the reporting edges: many Bcc, Bcc that overlaps To/Cc (documents the actual
 no-dedup behavior — a low-severity truthfulness nit), and asserts that under every
 case ZERO Bcc bytes are serialized into the appended draft.
@@ -26,14 +27,14 @@ class _CapturingDraftManager:
         return 1
 
 
-def _has_bcc_anywhere(raw: bytes) -> bool:
-    # Parsed-header check AND a raw byte scan — a Bcc must not survive either way.
+def _bcc_header(raw: bytes) -> str | None:
+    # The draft's own Bcc header (Brandon's review copy); sent mail never has one.
     msg = message_from_bytes(raw, policy=default_policy)
-    return "Bcc" in msg or b"bcc:" in raw.lower()
+    return str(msg["Bcc"]) if "Bcc" in msg else None
 
 
 class TestBccDroppedReporting:
-    async def test_many_bcc_all_reported_and_no_header_serialized(self) -> None:
+    async def test_many_bcc_all_reported_and_header_carries_them(self) -> None:
         bccs = [f"hidden{i}@chaosbit.dev" for i in range(8)]
         manager = _CapturingDraftManager()
         payload = await save_draft_impl(
@@ -46,9 +47,10 @@ class TestBccDroppedReporting:
         )
         assert payload["bcc_dropped"] == bccs
         raw = manager.appended[0][0]
-        assert not _has_bcc_anywhere(raw)
+        header = _bcc_header(raw)
+        assert header is not None
         for addr in bccs:
-            assert addr.encode() not in raw
+            assert addr in header
 
     async def test_empty_bcc_reports_empty_list(self) -> None:
         manager = _CapturingDraftManager()
@@ -61,9 +63,9 @@ class TestBccDroppedReporting:
         )
         assert payload["bcc_dropped"] == []
 
-    async def test_bcc_only_draft_drops_all_and_serializes_no_recipient_header(self) -> None:
-        # A Bcc-only draft cannot carry ANY recipient (no To/Cc, no Bcc header), so
-        # every address is dropped — the draft is still saved, never rejected.
+    async def test_bcc_only_draft_reports_all_dropped_but_header_carries_it(self) -> None:
+        # Bridge's keeping of the Bcc header is unconfirmed, so a Bcc-only draft reports
+        # every address as dropped — the draft is still saved, never rejected.
         manager = _CapturingDraftManager()
         payload = await save_draft_impl(
             make_settings(username="brandon@chaosbit.dev"),
@@ -74,8 +76,7 @@ class TestBccDroppedReporting:
         )
         assert payload["bcc_dropped"] == ["only@chaosbit.dev"]
         raw = manager.appended[0][0]
-        assert not _has_bcc_anywhere(raw)
-        assert b"only@chaosbit.dev" not in raw
+        assert _bcc_header(raw) == "only@chaosbit.dev"
 
     async def test_bcc_overlapping_to_or_cc_is_not_reported_dropped(self) -> None:
         # CORRECTED BEHAVIOR (Epic 4 finding 2): bcc_dropped excludes any Bcc that is
@@ -95,10 +96,11 @@ class TestBccDroppedReporting:
         # Only the Bcc-only address is reported dropped; the To/Cc overlaps are not.
         assert payload["bcc_dropped"] == ["real-hidden@chaosbit.dev"]
         raw = manager.appended[0][0]
-        # The To/Cc recipients remain deliverable via their headers, and no Bcc
-        # header leaks the genuinely-hidden one.
-        assert not _has_bcc_anywhere(raw)
-        assert b"real-hidden@chaosbit.dev" not in raw
+        # The To/Cc recipients remain deliverable via their headers, and the draft's
+        # Bcc header lets Brandon see the hidden one when he reviews it.
+        header = _bcc_header(raw)
+        assert header is not None
+        assert "real-hidden@chaosbit.dev" in header
         assert b"alice@chaosbit.dev" in raw  # present via To, so not truly "lost"
 
     async def test_bcc_overlap_is_case_insensitive(self) -> None:
