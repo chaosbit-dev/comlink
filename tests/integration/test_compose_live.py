@@ -66,7 +66,14 @@ class TestDraftRoundTrip:
             assert subject in subjects, "New draft should be visible in Drafts."
         finally:
             # Clean up: move the draft to Trash (no EXPUNGE).
-            await delete_messages_impl(settings, imap, uids=[uid], folder="Drafts", uidvalidity=1)
+            drafts = await list_messages_impl(imap, folder="Drafts", limit=1)
+            await delete_messages_impl(
+                settings,
+                imap,
+                uids=[uid],
+                folder="Drafts",
+                uidvalidity=int(drafts["uidvalidity"]),
+            )
 
 
 @_write_guard

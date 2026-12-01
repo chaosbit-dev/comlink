@@ -64,7 +64,7 @@ class TestOrganizeRoundTrip:
                 uids=[uid],
                 source_folder=seed_folder,
                 destination_folder=temp_name,
-                uidvalidity=1,
+                uidvalidity=int(listing["uidvalidity"]),
             )
             assert moved["succeeded"] == [uid]
 
@@ -73,13 +73,21 @@ class TestOrganizeRoundTrip:
             temp_uid = int(in_temp["messages"][0]["uid"])
 
             marked = await mark_messages_impl(
-                imap, uids=[temp_uid], folder=temp_name, mark="flagged", uidvalidity=1
+                imap,
+                uids=[temp_uid],
+                folder=temp_name,
+                mark="flagged",
+                uidvalidity=int(in_temp["uidvalidity"]),
             )
             assert marked["succeeded"] == [temp_uid]
 
             # Delete (to Trash) then restore from Trash back into the temp folder.
             deleted = await delete_messages_impl(
-                settings, imap, uids=[temp_uid], folder=temp_name, uidvalidity=1
+                settings,
+                imap,
+                uids=[temp_uid],
+                folder=temp_name,
+                uidvalidity=int(in_temp["uidvalidity"]),
             )
             assert deleted["destination"] == "Trash"
 
@@ -91,7 +99,7 @@ class TestOrganizeRoundTrip:
                 uids=trash_uids[:1],
                 source_folder="Trash",
                 destination_folder=seed_folder,
-                uidvalidity=1,
+                uidvalidity=int(trash["uidvalidity"]),
             )
         finally:
             # Best-effort cleanup: drop the temp folder via Bridge (test-only,
@@ -114,4 +122,10 @@ class TestOrganizeRoundTrip:
             pytest.skip("Trash is empty; cannot exercise the refusal path.")
         uid = int(listing["messages"][0]["uid"])
         with pytest.raises(InvalidTarget, match="protected"):
-            await delete_messages_impl(settings, imap, uids=[uid], folder="Trash", uidvalidity=1)
+            await delete_messages_impl(
+                settings,
+                imap,
+                uids=[uid],
+                folder="Trash",
+                uidvalidity=int(listing["uidvalidity"]),
+            )

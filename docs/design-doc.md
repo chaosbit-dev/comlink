@@ -67,6 +67,7 @@ These are the gotchas that will burn you if the implementation ignores them:
 3. **Labels behave like Gmail labels.** "Moving" to a label is really applying it (message stays in its folder). `proton_move_messages` must reject label targets and direct the agent to `proton_label_messages` (v1.1) or explain the distinction in the error.
 4. **Self-signed TLS cert.** Bridge serves STARTTLS with its own certificate. Config supports: `verify` (default, requires the Bridge cert be trusted/pinned via `COMLINK_TLS_CERT_PATH`) or `no-verify` (acceptable for 127.0.0.1 only — refuse `no-verify` when host ≠ localhost).
 5. **UIDVALIDITY can change.** Never cache UIDs across sessions. Every tool call re-selects the mailbox; treat UIDs as valid only within the current selection.
+   - **Echo scheme.** UIDs travel with the folder's `UIDVALIDITY`: `proton_list_messages` returns it for the folder, and every summary (list and cross-folder search) and `proton_get_message` result carries `uidvalidity`. `proton_move_messages`, `proton_mark_messages` and `proton_delete_messages` take a **required** `uidvalidity` for the source folder. After the fresh `SELECT`, and before any FETCH, COPY or STORE, the write compares it with the folder's current value; on mismatch the whole call is refused with `UidStale` and no message is touched. The presence check alone cannot catch a stale UID that now names a different message after Bridge reassigns UIDs (a password change or re-auth triggers a full resync). The token is read fresh from each `SELECT` and never cached by the server.
 6. **Sent mail handling.** Sending via Bridge SMTP results in Proton saving the Sent copy server-side. Do **not** also APPEND to `Sent` — you'll create duplicates. *(Inferred from Bridge behavior, not yet confirmed against this account — verify on a live MCP Inspector pass that exactly one Sent copy appears after a gated send, and reinstate a conditional APPEND only if it does not.)*
 7. **Bridge must be running.** Connection failures should produce an actionable error: "Proton Mail Bridge does not appear to be running on 127.0.0.1:1143. Start the Bridge app and retry."
 
@@ -227,7 +228,7 @@ Every error message tells the agent what to do next.
 | `FolderNotFound` | "Folder 'recipts' not found. Closest matches: receipts, recipes. Use proton_list_folders to confirm." (include fuzzy suggestions) |
 | `InvalidTarget` | "'newsletter' is a label, not a folder — messages can't be moved into labels. Labels coexist with folders in Proton." |
 | `SendBlocked` | Specific guardrail named (gate / allowlist / rate limit) + how to change it |
-| `UidStale` | "UID set is stale for INBOX (UIDVALIDITY changed). Re-run proton_list_messages and retry with fresh UIDs." |
+| `UidStale` | "UID set is stale for INBOX: UIDVALIDITY changed from 1 to 2, so the UIDs you hold may now name different messages. No message was touched. Re-run proton_list_messages / proton_search_messages and retry with the fresh UIDs and uidvalidity." |
 
 ---
 
