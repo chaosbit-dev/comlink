@@ -115,7 +115,7 @@ class TestEncodedHeaders:
             b"Date: Wed, 10 Jun 2026 09:30:00 +0200\r\n\r\n"
             b"hi\r\n"
         )
-        detail = detail_from_message(raw, uid=7, folder="INBOX", flags=(b"\\Seen",))
+        detail = detail_from_message(raw, uid=7, folder="INBOX", flags=(b"\\Seen",), uidvalidity=1)
         assert detail.subject == "Grüße aus Berlin"
         assert detail.from_ == "Jürgen <j@example.de>"
 
@@ -243,7 +243,7 @@ class TestSummaryFromFetch:
                 1,
             ),
         }
-        summary = summary_from_fetch(42, "receipts", data)
+        summary = summary_from_fetch(42, "receipts", data, uidvalidity=1)
         assert summary.uid == 42
         assert summary.folder == "receipts"
         assert summary.from_ == "Shop <no-reply@shop.example>"
@@ -255,7 +255,7 @@ class TestSummaryFromFetch:
         assert summary.size == 4321
 
     def test_missing_fetch_fields_are_safe(self) -> None:
-        summary = summary_from_fetch(1, "INBOX", {})
+        summary = summary_from_fetch(1, "INBOX", {}, uidvalidity=1)
         assert summary.uid == 1
         assert summary.from_ == ""
         assert summary.size == 0
@@ -270,6 +270,7 @@ class TestDetailFromMessage:
             flags=(b"\\Seen", b"\\Flagged"),
             body_offset=0,
             max_body_chars=10,
+            uidvalidity=1,
         )
         assert detail.uid == 9
         assert detail.from_ == "Pepper Breeder <breeder@oakhollow.example>"
@@ -291,7 +292,7 @@ class TestDetailFromMessage:
 
     def test_include_headers(self) -> None:
         detail = detail_from_message(
-            build_multipart(), uid=1, folder="INBOX", flags=(), include_headers=True
+            build_multipart(), uid=1, folder="INBOX", flags=(), include_headers=True, uidvalidity=1
         )
         assert detail.headers is not None
         assert detail.headers["Subject"] == "Pepper's pickup — schedule"

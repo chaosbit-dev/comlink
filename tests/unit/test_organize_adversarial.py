@@ -84,7 +84,7 @@ class TestNoExpungeInvariant:
         # Every UID fails the COPY; make sure we never "clean up" with expunge.
         bridge.fail_copy_uids = {10, 11, 12}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [10, 11, 12]
         assert bridge.expunges == 0
@@ -96,7 +96,7 @@ class TestNoExpungeInvariant:
         _with_trash(bridge)
         bridge.fail_copy_uids = {3, 4}
         manager = make_manager()
-        result = await manager.move_to_trash("INBOX", [3, 4])
+        result = await manager.move_to_trash("INBOX", [3, 4], uidvalidity=1)
         assert result.succeeded == []
         assert bridge.expunges == 0
         assert bridge.moves == []
@@ -120,7 +120,7 @@ class TestNoExpungeInvariant:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(FakeIMAPClient, "select_folder", exploding_select)
             with pytest.raises(imaplib.IMAP4.error):
-                await manager.move_messages("INBOX", "receipts", [1])
+                await manager.move_messages("INBOX", "receipts", [1], uidvalidity=1)
         assert bridge.expunges == 0
         assert bridge.moves == []
         assert bridge.copies == []
@@ -135,7 +135,7 @@ class TestNoExpungeInvariant:
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(FakeIMAPClient, "add_flags", boom)
-            result = await manager.mark_messages("INBOX", [1, 2], "read")
+            result = await manager.mark_messages("INBOX", [1, 2], "read", uidvalidity=1)
         assert result.succeeded == []
         assert [i.uid for i in result.failed] == [1, 2]
         assert bridge.expunges == 0
@@ -150,7 +150,7 @@ class TestPartialAndBoundary:
     async def test_first_uid_fails_rest_succeed(self, bridge: FakeBridgeState) -> None:
         bridge.fail_copy_uids = {10}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == [11, 12]
         assert [i.uid for i in result.failed] == [10]
         # Only the successful UIDs got COPY + \Deleted; failed one got neither.
@@ -164,7 +164,7 @@ class TestPartialAndBoundary:
         # UID is copied + \Deleted twice. Harmless (idempotent on the server) but
         # the report reflects two entries.
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [5, 5])
+        result = await manager.move_messages("INBOX", "receipts", [5, 5], uidvalidity=1)
         assert result.succeeded == [5, 5]
         assert bridge.copies == [([5], "Folders/receipts"), ([5], "Folders/receipts")]
         assert bridge.expunges == 0
@@ -176,6 +176,7 @@ class TestPartialAndBoundary:
             uids=list(range(1, MAX_BATCH_UIDS + 1)),
             source_folder="INBOX",
             destination_folder="receipts",
+            uidvalidity=1,
         )
         assert len(payload["succeeded"]) == MAX_BATCH_UIDS
 
@@ -189,6 +190,7 @@ class TestPartialAndBoundary:
                 uids=list(range(1, MAX_BATCH_UIDS + 2)),
                 source_folder="INBOX",
                 destination_folder="receipts",
+                uidvalidity=1,
             )
         assert bridge.copies == []
 
@@ -202,6 +204,7 @@ class TestPartialAndBoundary:
                 uids=[1] * (MAX_BATCH_UIDS + 1),
                 source_folder="INBOX",
                 destination_folder="receipts",
+                uidvalidity=1,
             )
         assert bridge.copies == []
 
@@ -209,10 +212,18 @@ class TestPartialAndBoundary:
         manager = make_manager()
         calls: tuple[Callable[[], Awaitable[dict[str, Any]]], ...] = (
             lambda: move_messages_impl(
-                manager, uids=[], source_folder="INBOX", destination_folder="receipts"
+                manager,
+                uids=[],
+                source_folder="INBOX",
+                destination_folder="receipts",
+                uidvalidity=1,
             ),
-            lambda: mark_messages_impl(manager, uids=[], folder="INBOX", mark="read"),
-            lambda: delete_messages_impl(make_settings(), manager, uids=[], folder="INBOX"),
+            lambda: mark_messages_impl(
+                manager, uids=[], folder="INBOX", mark="read", uidvalidity=1
+            ),
+            lambda: delete_messages_impl(
+                make_settings(), manager, uids=[], folder="INBOX", uidvalidity=1
+            ),
         )
         for call in calls:
             with pytest.raises(ComlinkError, match="at least one UID"):
@@ -229,7 +240,7 @@ class TestRefusalsAreInert:
     async def test_label_move_does_not_select_copy_or_flag(self, bridge: FakeBridgeState) -> None:
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="label, not a folder"):
-            await manager.move_messages("INBOX", "news", list(range(1, 20)))
+            await manager.move_messages("INBOX", "news", list(range(1, 20)), uidvalidity=1)
         assert bridge.copies == []
         assert bridge.added_flags == []
         assert bridge.removed_flags == []
@@ -244,7 +255,9 @@ class TestRefusalsAreInert:
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="protected"):
-            await delete_messages_impl(settings, manager, uids=[1, 2, 3], folder="Trash")
+            await delete_messages_impl(
+                settings, manager, uids=[1, 2, 3], folder="Trash", uidvalidity=1
+            )
         assert bridge.copies == []
         assert bridge.added_flags == []
         assert bridge.expunges == 0
@@ -258,7 +271,7 @@ class TestRefusalsAreInert:
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="protected"):
-            await delete_messages_impl(settings, manager, uids=[9], folder="Spam")
+            await delete_messages_impl(settings, manager, uids=[9], folder="Spam", uidvalidity=1)
         assert bridge.copies == []
         assert _read_audit(tmp_path / "audit.jsonl") == []
 
@@ -270,7 +283,7 @@ class TestRefusalsAreInert:
         _with_trash(bridge)
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="protected"):
-            await manager.move_to_trash("trash", [1])
+            await manager.move_to_trash("trash", [1], uidvalidity=1)
         assert bridge.copies == []
 
 
@@ -282,8 +295,8 @@ class TestRefusalsAreInert:
 class TestMarkSemantics:
     async def test_mark_read_twice_is_idempotent_at_manager(self, bridge: FakeBridgeState) -> None:
         manager = make_manager()
-        await manager.mark_messages("INBOX", [1], "read")
-        await manager.mark_messages("INBOX", [1], "read")
+        await manager.mark_messages("INBOX", [1], "read", uidvalidity=1)
+        await manager.mark_messages("INBOX", [1], "read", uidvalidity=1)
         # add_flags is issued each call (silent STORE is idempotent on server).
         assert bridge.added_flags == [([1], [SEEN_FLAG]), ([1], [SEEN_FLAG])]
         assert bridge.removed_flags == []
@@ -297,7 +310,7 @@ class TestMarkSemantics:
         # no-op or mutate anything.
         manager = make_manager()
         with pytest.raises(KeyError):
-            await manager.mark_messages("INBOX", [1], "archived")  # type: ignore[arg-type]
+            await manager.mark_messages("INBOX", [1], "archived", uidvalidity=1)  # type: ignore[arg-type]
         assert bridge.added_flags == []
         assert bridge.removed_flags == []
 
@@ -317,7 +330,7 @@ class TestMarkSemantics:
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(FakeIMAPClient, "add_flags", flaky)
-            result = await manager.mark_messages("INBOX", [1, 2, 3], "flagged")
+            result = await manager.mark_messages("INBOX", [1, 2, 3], "flagged", uidvalidity=1)
         assert result.succeeded == [1, 3]
         assert [i.uid for i in result.failed] == [2]
 
@@ -415,7 +428,9 @@ class TestAuditAdversarial:
 
         monkeypatch.setattr(Path, "open", boom)
         # The delete itself must still succeed end-to-end.
-        payload = await delete_messages_impl(settings, manager, uids=[3], folder="INBOX")
+        payload = await delete_messages_impl(
+            settings, manager, uids=[3], folder="INBOX", uidvalidity=1
+        )
         assert payload["destination"] == "Trash"
         assert payload["succeeded"] == [3]
         assert bridge.copies == [([3], "Trash")]
@@ -428,7 +443,7 @@ class TestAuditAdversarial:
         bridge.fail_copy_uids = {2}
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
-        await delete_messages_impl(settings, manager, uids=[1, 2, 3], folder="INBOX")
+        await delete_messages_impl(settings, manager, uids=[1, 2, 3], folder="INBOX", uidvalidity=1)
         entries = _read_audit(tmp_path / "audit.jsonl")
         assert len(entries) == 1
         e = entries[0]
@@ -444,8 +459,8 @@ class TestAuditAdversarial:
         _with_trash(bridge)
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
-        await delete_messages_impl(settings, manager, uids=[1], folder="INBOX")
-        await delete_messages_impl(settings, manager, uids=[2], folder="INBOX")
+        await delete_messages_impl(settings, manager, uids=[1], folder="INBOX", uidvalidity=1)
+        await delete_messages_impl(settings, manager, uids=[2], folder="INBOX", uidvalidity=1)
         entries = _read_audit(tmp_path / "audit.jsonl")
         assert [e["succeeded"] for e in entries] == [[1], [2]]
 
@@ -471,7 +486,7 @@ class TestAuditAdversarial:
         bridge.fail_copy_uids = {1, 2}
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
-        await delete_messages_impl(settings, manager, uids=[1, 2], folder="INBOX")
+        await delete_messages_impl(settings, manager, uids=[1, 2], folder="INBOX", uidvalidity=1)
         entries = _read_audit(tmp_path / "audit.jsonl")
         assert len(entries) == 1
         assert entries[0]["succeeded"] == []
@@ -507,7 +522,7 @@ class TestRedactionInOrganize:
         pw = "bridge-app-password"
         bridge.copy_error_text = {7: f"NO COPY rejected (creds were {pw})"}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [7])
+        result = await manager.move_messages("INBOX", "receipts", [7], uidvalidity=1)
         assert result.succeeded == []
         assert len(result.failed) == 1
         err = result.failed[0].error or ""
@@ -526,7 +541,7 @@ class TestRedactionInOrganize:
 
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(FakeIMAPClient, "add_flags", leaky)
-            result = await manager.mark_messages("INBOX", [1], "read")
+            result = await manager.mark_messages("INBOX", [1], "read", uidvalidity=1)
         assert result.succeeded == []
         assert len(result.failed) == 1
         err = result.failed[0].error or ""
@@ -542,7 +557,7 @@ class TestRedactionInOrganize:
         pw = "bridge-app-password"
         bridge.store_error_text = {4: f"NO STORE denied (creds {pw})"}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [4])
+        result = await manager.move_messages("INBOX", "receipts", [4], uidvalidity=1)
         assert result.succeeded == [4]
         assert len(result.warnings) == 1
         warn = result.warnings[0].warning or ""
@@ -565,7 +580,7 @@ class TestMidLoopDropNoDuplicateCopy:
         # The dropped UID is failed; 10 is NOT copied a second time (no replay).
         bridge.drop_on_copy_uids = {11}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == [10, 12]
         assert [i.uid for i in result.failed] == [11]
         # UID 10 appears exactly once — the whole op was not replayed.
@@ -581,7 +596,7 @@ class TestMidLoopDropNoDuplicateCopy:
         # not a reconnect-and-replay that would re-run resolution + COPY.
         bridge.drop_on_copy_uids = {1}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [1, 2])
+        result = await manager.move_messages("INBOX", "receipts", [1, 2], uidvalidity=1)
         assert result.succeeded == [2]
         assert [i.uid for i in result.failed] == [1]
         assert bridge.copies == [([2], "Folders/receipts")]
@@ -602,7 +617,7 @@ class TestCopyOkStoreFail:
     ) -> None:
         bridge.store_error_text = {4: "NO STORE denied"}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [4])
+        result = await manager.move_messages("INBOX", "receipts", [4], uidvalidity=1)
         # The move happened: UID is ok (in succeeded), NOT failed.
         assert result.succeeded == [4]
         assert result.failed == []
@@ -627,7 +642,9 @@ class TestCopyOkStoreFail:
         bridge.store_error_text = {5: "NO STORE denied"}
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
-        payload = await delete_messages_impl(settings, manager, uids=[5], folder="INBOX")
+        payload = await delete_messages_impl(
+            settings, manager, uids=[5], folder="INBOX", uidvalidity=1
+        )
         assert payload["succeeded"] == [5]
         assert payload["failed"] == []
         assert payload["warnings"][0]["uid"] == 5
@@ -643,7 +660,7 @@ class TestCopyOkStoreFail:
         # source gets no \Deleted (no orphaned delete). Distinct from STORE-fail.
         bridge.fail_copy_uids = {6}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [6])
+        result = await manager.move_messages("INBOX", "receipts", [6], uidvalidity=1)
         assert result.succeeded == []
         assert [i.uid for i in result.failed] == [6]
         assert result.warnings == []

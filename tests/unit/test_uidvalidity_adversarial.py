@@ -34,7 +34,7 @@ class TestAllUidsStale:
     async def test_move_all_absent_mutates_nothing(self, bridge: FakeBridgeState) -> None:
         bridge.absent_uids = {10, 11, 12}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [10, 11, 12]
         for item in result.failed:
@@ -47,7 +47,7 @@ class TestAllUidsStale:
     async def test_mark_all_absent_mutates_nothing(self, bridge: FakeBridgeState) -> None:
         bridge.absent_uids = {1, 2, 3}
         manager = make_manager()
-        result = await manager.mark_messages("INBOX", [1, 2, 3], "read")
+        result = await manager.mark_messages("INBOX", [1, 2, 3], "read", uidvalidity=1)
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [1, 2, 3]
         assert bridge.added_flags == []
@@ -61,7 +61,9 @@ class TestAllUidsStale:
         bridge.absent_uids = {4, 5}
         settings = make_settings(audit_log=tmp_path / "audit.jsonl")
         manager = make_manager()
-        payload = await delete_messages_impl(settings, manager, uids=[4, 5], folder="INBOX")
+        payload = await delete_messages_impl(
+            settings, manager, uids=[4, 5], folder="INBOX", uidvalidity=1
+        )
         assert payload["succeeded"] == []
         assert [item["uid"] for item in payload["failed"]] == [4, 5]
         assert bridge.copies == []
@@ -81,7 +83,7 @@ class TestThreeWayPartition:
         bridge.absent_uids = {11}
         bridge.fail_copy_uids = {12}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == [10]
         failed = {item.uid: (item.error or "") for item in result.failed}
         assert set(failed) == {11, 12}
@@ -95,7 +97,7 @@ class TestThreeWayPartition:
     async def test_mark_absent_in_the_middle_of_batch(self, bridge: FakeBridgeState) -> None:
         bridge.absent_uids = {2}
         manager = make_manager()
-        result = await manager.mark_messages("INBOX", [1, 2, 3], "flagged")
+        result = await manager.mark_messages("INBOX", [1, 2, 3], "flagged", uidvalidity=1)
         assert result.succeeded == [1, 3]
         assert [item.uid for item in result.failed] == [2]
         assert "not present" in (result.failed[0].error or "")
@@ -112,7 +114,7 @@ class TestPresenceFetchDropReplaysSafely:
         # had occurred, the COPY must happen EXACTLY once (no duplicate).
         bridge.present_fetch_drops = 1
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11], uidvalidity=1)
         assert result.succeeded == [10, 11]
         assert result.failed == []
         # COPY ran once per UID despite the replay — never twice.
@@ -127,7 +129,7 @@ class TestPresenceFetchDropReplaysSafely:
     ) -> None:
         bridge.present_fetch_drops = 1
         manager = make_manager()
-        result = await manager.mark_messages("INBOX", [5, 6], "read")
+        result = await manager.mark_messages("INBOX", [5, 6], "read", uidvalidity=1)
         assert result.succeeded == [5, 6]
         assert bridge.added_flags == [([5], [SEEN_FLAG]), ([6], [SEEN_FLAG])]
         assert bridge.added_flags.count(([5], [SEEN_FLAG])) == 1

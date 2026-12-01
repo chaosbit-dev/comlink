@@ -469,6 +469,13 @@ class TestReviewRound1:
                 )
 
         settings = multi_settings(audit_log=tmp_path / "audit.jsonl")
-        await delete_messages_impl(settings, Mgr(), uids=[1], folder="INBOX", address=ADDRS[1])  # type: ignore[arg-type]
+        await delete_messages_impl(
+            settings,
+            Mgr(),  # type: ignore[arg-type]
+            uids=[1],
+            folder="INBOX",
+            address=ADDRS[1],
+            uidvalidity=1,
+        )
         entry = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[-1])
         assert entry["address"] == ADDRS[1]

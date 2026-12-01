@@ -60,7 +60,11 @@ class TestOrganizeRoundTrip:
         try:
             # Move the seed message into the temp folder, then re-resolve its UID.
             moved = await move_messages_impl(
-                imap, uids=[uid], source_folder=seed_folder, destination_folder=temp_name
+                imap,
+                uids=[uid],
+                source_folder=seed_folder,
+                destination_folder=temp_name,
+                uidvalidity=1,
             )
             assert moved["succeeded"] == [uid]
 
@@ -69,12 +73,14 @@ class TestOrganizeRoundTrip:
             temp_uid = int(in_temp["messages"][0]["uid"])
 
             marked = await mark_messages_impl(
-                imap, uids=[temp_uid], folder=temp_name, mark="flagged"
+                imap, uids=[temp_uid], folder=temp_name, mark="flagged", uidvalidity=1
             )
             assert marked["succeeded"] == [temp_uid]
 
             # Delete (to Trash) then restore from Trash back into the temp folder.
-            deleted = await delete_messages_impl(settings, imap, uids=[temp_uid], folder=temp_name)
+            deleted = await delete_messages_impl(
+                settings, imap, uids=[temp_uid], folder=temp_name, uidvalidity=1
+            )
             assert deleted["destination"] == "Trash"
 
             trash = await list_messages_impl(imap, folder="Trash", limit=25)
@@ -85,6 +91,7 @@ class TestOrganizeRoundTrip:
                 uids=trash_uids[:1],
                 source_folder="Trash",
                 destination_folder=seed_folder,
+                uidvalidity=1,
             )
         finally:
             # Best-effort cleanup: drop the temp folder via Bridge (test-only,
@@ -107,4 +114,4 @@ class TestOrganizeRoundTrip:
             pytest.skip("Trash is empty; cannot exercise the refusal path.")
         uid = int(listing["messages"][0]["uid"])
         with pytest.raises(InvalidTarget, match="protected"):
-            await delete_messages_impl(settings, imap, uids=[uid], folder="Trash")
+            await delete_messages_impl(settings, imap, uids=[uid], folder="Trash", uidvalidity=1)
