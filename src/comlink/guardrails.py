@@ -78,6 +78,7 @@ def send_audit_entry(
     message_id: str,
     transport: str = DEFAULT_TRANSPORT,
     from_address: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the send audit entry. No body, no password, no secrets (§7.4).
 
@@ -99,6 +100,9 @@ def send_audit_entry(
     }
     if from_address is not None:
         entry["from_address"] = from_address
+    if extra:
+        # Draft sends add the draft's Message-ID, ledger id and approval markers.
+        entry.update(extra)
     return entry
 
 

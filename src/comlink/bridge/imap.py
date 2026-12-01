@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import imaplib
 import ssl
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -58,6 +59,11 @@ FLAGGED_FLAG = b"\\Flagged"
 DELETED_FLAG = b"\\Deleted"
 DRAFT_FLAG = b"\\Draft"
 DRAFTS = "Drafts"
+# Brandon's approval signal for drafts (design doc §7): a top-level folder with exactly
+# this name. No tool here may move into it or create it, so an agent can't self-approve.
+APPROVED = "Approved"
+APPROVED_RAW = FOLDER_PREFIX + APPROVED
+DraftFolder = Literal["drafts", "approved"]
 MarkAction = Literal["read", "unread", "flagged", "unflagged"]
 _MARK_OPS: dict[MarkAction, tuple[bytes, bool]] = {
     "read": (SEEN_FLAG, True),
@@ -65,6 +71,18 @@ _MARK_OPS: dict[MarkAction, tuple[bytes, bool]] = {
     "flagged": (FLAGGED_FLAG, True),
     "unflagged": (FLAGGED_FLAG, False),
 }
+
+
+def is_approved_name(name: str) -> bool:
+    """Whether *name* could name (or create) the ``Approved`` folder, loosely.
+
+    Deliberately wider than the trusted folder itself: any case, surrounding
+    whitespace, ``Folders/`` prefix or parent path (``X/Approved``) counts, so a
+    refusal never depends on how a destination happens to resolve.
+    """
+    segments = [seg.strip() for seg in unicodedata.normalize("NFKC", name).split("/")]
+    segments = [seg for seg in segments if seg]
+    return bool(segments) and segments[-1].casefold() == APPROVED.casefold()
 
 
 def _uidvalidity(select_info: Any) -> int:
@@ -624,10 +642,15 @@ class ImapConnectionManager:
         label is really applying it, which is a different operation.
         """
 
+        if is_approved_name(destination):
+            raise InvalidTarget.approved_move()
+
         def op(client: Any) -> BatchResult:
             entries = self._list_entries_sync(client)
             source_entry = self._resolve_in(entries, source)
             dest_entry = self._resolve_in(entries, destination)
+            if dest_entry.raw == APPROVED_RAW or is_approved_name(dest_entry.name):
+                raise InvalidTarget.approved_move()
             if dest_entry.kind == "label":
                 raise InvalidTarget.label_move(dest_entry.name)
             info = client.select_folder(source_entry.raw, readonly=False)
@@ -700,6 +723,8 @@ class ImapConnectionManager:
         cannot be nested. Folder nesting under *parent* uses the server's LIST
         delimiter captured per entry.
         """
+        if is_approved_name(name):
+            raise InvalidTarget.approved_create(name)
 
         def op(client: Any) -> tuple[str, str | None]:
             entries = self._list_entries_sync(client)
@@ -766,6 +791,51 @@ class ImapConnectionManager:
                     "do not retry blindly (a retry may create a duplicate draft)."
                 )
             return max(int(uid) for uid in uids)
+
+        return await self._call(op)
+
+    async def fetch_raw_messages(
+        self,
+        where: DraftFolder,
+        *,
+        uids: list[int] | None = None,
+        headers_only: bool = False,
+        cap: int = 50,
+    ) -> list[tuple[int, bytes]] | None:
+        """Read the newest *cap* messages of Drafts, or of the trusted ``Approved`` folder.
+
+        Read-only (SELECT readonly, BODY.PEEK): this is the only IMAP access the
+        send-draft path makes, and it writes nothing (§3.6). ``Approved`` is located by
+        its exact raw name ``Folders/Approved`` — never by the fuzzy resolution the
+        other tools use, so a nested ``X/Approved`` or a label of that name is never
+        trusted. Returns None when that folder does not exist. *headers_only* fetches
+        just the header block. *uids* restricts the read to those UIDs.
+        """
+        key = b"BODY.PEEK[HEADER]" if headers_only else b"BODY.PEEK[]"
+
+        def op(client: Any) -> list[tuple[int, bytes]] | None:
+            entries = self._list_entries_sync(client)
+            if where == "approved":
+                approved = [e for e in entries if e.raw == APPROVED_RAW and e.kind == "folder"]
+                if not approved:
+                    return None
+                raw_name = approved[0].raw
+            else:
+                raw_name = self._resolve_in(entries, DRAFTS).raw
+            client.select_folder(raw_name, readonly=True)
+            found = sorted(int(uid) for uid in client.search(["ALL"]))
+            chosen = [uid for uid in found if uids is None or uid in uids][-cap:]
+            fetched: dict[int, dict[bytes, Any]] = client.fetch(chosen, [key]) if chosen else {}
+            rows: list[tuple[int, bytes]] = []
+            for uid in chosen:
+                data = fetched.get(uid, {})
+                body = next(
+                    (v for k, v in data.items() if k.startswith(b"BODY[") and isinstance(v, bytes)),
+                    None,
+                )
+                if body is not None:
+                    rows.append((uid, body))
+            return rows
 
         return await self._call(op)
 
