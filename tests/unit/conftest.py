@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import imaplib
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -73,6 +74,13 @@ class FakeBridgeState:
     # (§3.5). The reconnect-replay in _call_sync must re-run the whole op without
     # double-mutating, because the drop happens before any COPY/STORE.
     present_fetch_drops: int = 0
+    # (raw mailbox, uid) → INTERNALDATE the server reports on FETCH.
+    internaldates: dict[tuple[str, int], datetime] = field(default_factory=dict)
+    # Every SEARCH criteria list issued, in order.
+    searches: list[list[Any]] = field(default_factory=list)
+    # Every FETCH's keys and UID count, in order.
+    fetches: list[list[bytes]] = field(default_factory=list)
+    fetch_uid_counts: list[int] = field(default_factory=list)
 
 
 class FakeIMAPClient:
@@ -113,6 +121,7 @@ class FakeIMAPClient:
 
     def search(self, criteria: list[Any]) -> list[int]:
         assert self.selected is not None
+        self.state.searches.append(list(criteria))
         if len(criteria) == 3 and criteria[0] == "HEADER" and criteria[1] == "Message-ID":
             return list(self.state.message_id_uids.get(criteria[2], []))
         return list(self.state.search_uids.get(self.selected, []))
@@ -123,6 +132,8 @@ class FakeIMAPClient:
 
     def fetch(self, uids: list[int], keys: list[bytes]) -> dict[int, dict[bytes, Any]]:
         assert self.selected is not None
+        self.state.fetches.append(list(keys))
+        self.state.fetch_uid_counts.append(len(uids))
         if keys == [b"FLAGS"] and self.state.present_fetch_drops > 0:
             # Drop on the _present_uids presence check, before any mutation (§3.5).
             self.state.present_fetch_drops -= 1
@@ -138,6 +149,9 @@ class FakeIMAPClient:
                     result[uid] = {b"BODY[]": raw, b"FLAGS": (b"\\Seen",)}
             else:
                 result[uid] = {b"FLAGS": (), b"RFC822.SIZE": 100 + uid}
+                arrived = self.state.internaldates.get((self.selected, uid))
+                if b"INTERNALDATE" in keys and arrived is not None:
+                    result[uid][b"INTERNALDATE"] = arrived
         return result
 
     def copy(self, uids: list[int], destination: str) -> None:
