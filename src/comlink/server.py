@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -939,6 +940,27 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             "Proton client)."
         ),
     )
+    _register_tool = mcp.tool
+
+    def tool(
+        **kwargs: Any,
+    ) -> Callable[[Callable[..., Awaitable[str]]], Callable[..., Awaitable[str]]]:
+        """``mcp.tool`` that scrubs secrets from a ComlinkError before the client sees it."""
+        register = _register_tool(**kwargs)
+
+        def decorate(fn: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
+            @functools.wraps(fn)
+            async def wrapper(*args: Any, **kw: Any) -> str:
+                try:
+                    return await fn(*args, **kw)
+                except ComlinkError as exc:
+                    message = redacted_message(exc, _raw_secrets(settings))
+                    raise type(exc)(message) from exc
+
+            return register(wrapper)
+
+        return decorate
+
     pool = AccountPool(settings)
     imap = pool.primary
     # One process-lifetime rate limiter shared by the send tool and the health
@@ -966,20 +988,20 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             settings.transport,
         )
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @tool(annotations=_READ_ONLY)
     async def proton_health_check() -> str:
         """Verify IMAP + SMTP connectivity to Proton Mail Bridge. Reports Bridge
         reachability, account, folder count, and send-gate status."""
         return _dump(await health_check_impl(settings, imap, rate_limiter, pool=pool))
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @tool(annotations=_READ_ONLY)
     async def proton_list_folders(address: str | None = None) -> str:
         """List all mailboxes with clean name, kind (folder/label/system),
         message count, and unread count. `address` selects the Bridge address
         (required when several are configured)."""
         return _dump(await on_account(pool, address, list_folders_impl))
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @tool(annotations=_READ_ONLY)
     async def proton_list_messages(
         address: str | None = None,
         folder: str = "INBOX",
@@ -1020,7 +1042,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
 
         return _dump(await on_account(pool, address, op))
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @tool(annotations=_READ_ONLY)
     async def proton_search_messages(
         address: str | None = None,
         query: str | None = None,
@@ -1081,7 +1103,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
 
         return _dump(await on_account(pool, address, op))
 
-    @mcp.tool(annotations=_READ_ONLY)
+    @tool(annotations=_READ_ONLY)
     async def proton_get_message(
         uid: int,
         folder: str,
@@ -1121,7 +1143,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
     # not registered-then-refusing. Only the five read tools above remain.
     if not settings.read_only:
 
-        @mcp.tool()
+        @tool()
         async def proton_move_messages(
             uids: list[int],
             source_folder: str,
@@ -1148,7 +1170,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                 )
             )
 
-        @mcp.tool()
+        @tool()
         async def proton_mark_messages(
             uids: list[int],
             folder: str,
@@ -1170,7 +1192,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                 )
             )
 
-        @mcp.tool(annotations=_DESTRUCTIVE)
+        @tool(annotations=_DESTRUCTIVE)
         async def proton_delete_messages(
             uids: list[int],
             folder: str,
@@ -1199,7 +1221,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                 )
             )
 
-        @mcp.tool()
+        @tool()
         async def proton_create_folder(
             name: str,
             kind: Literal["folder", "label"] = "folder",
@@ -1221,7 +1243,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                 )
             )
 
-        @mcp.tool()
+        @tool()
         async def proton_save_draft(
             from_address: str | None = None,
             in_reply_to_address: str | None = None,
@@ -1271,7 +1293,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
         # gated: read_only OR not allow_send → not registered.
         if settings.allow_send:
 
-            @mcp.tool(annotations=_DESTRUCTIVE)
+            @tool(annotations=_DESTRUCTIVE)
             async def proton_send_message(
                 confirm: bool,
                 from_address: str | None = None,

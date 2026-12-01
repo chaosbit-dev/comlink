@@ -8,11 +8,17 @@ from __future__ import annotations
 import difflib
 from collections.abc import Iterable
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 REDACTED = "[REDACTED]"
 
 
-class ComlinkError(Exception):
-    """Base class for all Comlink errors. The message is agent-actionable."""
+class ComlinkError(ToolError):
+    """Base class for all Comlink errors. The message is agent-actionable.
+
+    Derives from mcp's ``ToolError`` so the message reaches the client verbatim
+    (mcp 2.x turns any other exception into an opaque "Error executing tool X").
+    """
 
 
 class ConfigError(ComlinkError):
