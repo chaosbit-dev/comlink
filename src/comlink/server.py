@@ -390,13 +390,15 @@ async def tally_messages_fanout_impl(
     merged: Counter[str] = Counter()
     total = scanned = 0
     capped = False
-    for _name, address_total, address_scanned, counts in results.values():
+    clean_name = folder
+    for name, address_total, address_scanned, counts in results.values():
+        clean_name = name  # the resolved name; every address resolves the same folder
         total += address_total
         scanned += address_scanned
         capped = capped or address_total > MAX_TALLY_MESSAGES
         merged.update(counts)
     result = _tally_result(
-        folder=folder,
+        folder=clean_name,
         group_by=group_by,
         top=top,
         total=total,

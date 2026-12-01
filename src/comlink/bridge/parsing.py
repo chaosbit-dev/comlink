@@ -266,23 +266,27 @@ def _tally_key(text: str, fallback: str) -> str:
     return text[:TALLY_KEY_MAX_CHARS] if text else fallback
 
 
-def tally_sender(data: dict[bytes, Any]) -> str:
-    """Lowercased mailbox@host of the envelope's first From, or ``(unknown)``."""
+def _tally_from(data: dict[bytes, Any]) -> tuple[str, str]:
+    """(mailbox, host) of the envelope's first From, lowercased; ("", "") if none."""
     froms = getattr(data.get(b"ENVELOPE"), "from_", None)
     if not isinstance(froms, (list, tuple)) or not froms:
-        return TALLY_UNKNOWN
+        return "", ""
     first = next(iter(cast("list[Any]", froms)))
-    mailbox = decode_header_value(getattr(first, "mailbox", None)).strip()
-    host = decode_header_value(getattr(first, "host", None)).strip()
+    mailbox = decode_header_value(getattr(first, "mailbox", None)).strip().lower()
+    host = decode_header_value(getattr(first, "host", None)).strip().lower()
+    return mailbox, host
+
+
+def tally_sender(data: dict[bytes, Any]) -> str:
+    """Lowercased mailbox@host of the envelope's first From, or ``(unknown)``."""
+    mailbox, host = _tally_from(data)
     spec = f"{mailbox}@{host}" if mailbox and host else mailbox or host
-    return _tally_key(spec.lower(), TALLY_UNKNOWN)
+    return _tally_key(spec, TALLY_UNKNOWN)
 
 
 def tally_domain(data: dict[bytes, Any]) -> str:
-    """The part of the sender after ``@``, or ``(unknown)`` if there is none."""
-    sender = tally_sender(data)
-    _, at, domain = sender.partition("@")
-    return _tally_key(domain, TALLY_UNKNOWN) if at else TALLY_UNKNOWN
+    """The envelope host of the first From (truncated on its own), or ``(unknown)``."""
+    return _tally_key(_tally_from(data)[1], TALLY_UNKNOWN)
 
 
 def tally_list_id(data: dict[bytes, Any]) -> str:
