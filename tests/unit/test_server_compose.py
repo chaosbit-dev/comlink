@@ -42,10 +42,10 @@ class FakeComposeManager:
         self.appended.append((raw_bytes, message_id))
         return self._next_uid
 
-    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any]:
+    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any, int]:
         self.fetch_calls.append((folder, uid))
         assert self._parent_raw is not None
-        return folder, self._parent_raw, ()
+        return folder, self._parent_raw, (), 1
 
 
 def _read_audit(path: Path) -> list[dict[str, Any]]:

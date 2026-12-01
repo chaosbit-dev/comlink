@@ -55,6 +55,8 @@ class FakeBridgeState:
     # UIDs the mailbox no longer contains — a freshly re-selected SELECT/FETCH won't
     # return them, modelling a stale UID after a UIDVALIDITY change (§3.5).
     absent_uids: set[int] = field(default_factory=set)
+    # Raw mailbox name → UIDVALIDITY the server reports on SELECT (default 1).
+    uidvalidity: dict[str, int] = field(default_factory=dict)
     create_error: str | None = None
     # APPEND recorder (Epic 3 drafts): (mailbox, raw_bytes, flags).
     appended: list[tuple[str, bytes, list[bytes]]] = field(default_factory=list)
@@ -107,7 +109,7 @@ class FakeIMAPClient:
         self._maybe_drop()
         self.selected = name
         self.selects.append((name, readonly))
-        return {}
+        return {b"UIDVALIDITY": self.state.uidvalidity.get(name, 1)}
 
     def search(self, criteria: list[Any]) -> list[int]:
         assert self.selected is not None

@@ -214,13 +214,14 @@ class FakeManager:
             folder,
             len(ordered),
             [(uid, self._data(d)) for uid, d in ordered[offset : offset + limit]],
+            1,
         )
 
     async def search_mailboxes(self, criteria: list[Any], *, folder: str | None, cap: int) -> Any:
         if self.fail:
             raise self.fail
         ordered = sorted(self.uids_dates, key=lambda p: (p[1], p[0]), reverse=True)[:cap]
-        return [("INBOX", uid, self._data(d)) for uid, d in ordered]
+        return [("INBOX", uid, self._data(d), 1) for uid, d in ordered]
 
     async def verify_connectivity(self) -> int:
         if self.fail:
@@ -369,11 +370,19 @@ class TestToolSurface:
         cases: list[tuple[str, dict[str, Any]]] = [
             ("proton_get_message", {"uid": 1, "folder": "INBOX"}),
             ("proton_list_folders", {}),
-            ("proton_mark_messages", {"uids": [1], "folder": "INBOX", "mark": "read"}),
-            ("proton_delete_messages", {"uids": [1], "folder": "INBOX"}),
+            (
+                "proton_mark_messages",
+                {"uids": [1], "folder": "INBOX", "mark": "read", "uidvalidity": 1},
+            ),
+            ("proton_delete_messages", {"uids": [1], "folder": "INBOX", "uidvalidity": 1}),
             (
                 "proton_move_messages",
-                {"uids": [1], "source_folder": "a", "destination_folder": "b"},
+                {
+                    "uids": [1],
+                    "source_folder": "a",
+                    "destination_folder": "b",
+                    "uidvalidity": 1,
+                },
             ),
             ("proton_create_folder", {"name": "x"}),
         ]
@@ -446,7 +455,7 @@ class TestReviewRound1:
         with pytest.raises(Exception):  # noqa: B017 - no Bridge; only the resolve count matters
             await server.call_tool(
                 "proton_delete_messages",
-                {"uids": [1], "folder": "INBOX", "address": ADDRS[1]},
+                {"uids": [1], "folder": "INBOX", "uidvalidity": 1, "address": ADDRS[1]},
             )
         assert calls == [ADDRS[1]]
 
@@ -460,7 +469,7 @@ class TestReviewRound1:
         from comlink.server import delete_messages_impl
 
         class Mgr:
-            async def move_to_trash(self, folder: str, uids: list[int]) -> Any:
+            async def move_to_trash(self, folder: str, uids: list[int], *, uidvalidity: int) -> Any:
                 return SimpleNamespace(
                     folder=folder,
                     succeeded=uids,
@@ -469,6 +478,13 @@ class TestReviewRound1:
                 )
 
         settings = multi_settings(audit_log=tmp_path / "audit.jsonl")
-        await delete_messages_impl(settings, Mgr(), uids=[1], folder="INBOX", address=ADDRS[1])  # type: ignore[arg-type]
+        await delete_messages_impl(
+            settings,
+            Mgr(),  # type: ignore[arg-type]
+            uids=[1],
+            folder="INBOX",
+            address=ADDRS[1],
+            uidvalidity=1,
+        )
         entry = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[-1])
         assert entry["address"] == ADDRS[1]

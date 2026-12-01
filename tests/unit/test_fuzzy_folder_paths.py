@@ -103,7 +103,11 @@ class TestEveryResolvePathIsFuzzy:
         manager = make_manager()
         with pytest.raises(FolderNotFound, match="receipts"):
             await move_messages_impl(
-                manager, uids=[1], source_folder="recipts", destination_folder="INBOX"
+                manager,
+                uids=[1],
+                source_folder="recipts",
+                destination_folder="INBOX",
+                uidvalidity=1,
             )
 
     async def test_move_destination_folder(
@@ -113,19 +117,25 @@ class TestEveryResolvePathIsFuzzy:
         manager = make_manager()
         with pytest.raises(FolderNotFound, match="receipts"):
             await move_messages_impl(
-                manager, uids=[1], source_folder="INBOX", destination_folder="recipts"
+                manager,
+                uids=[1],
+                source_folder="INBOX",
+                destination_folder="recipts",
+                uidvalidity=1,
             )
 
     async def test_mark_folder(self, bridge_with_receipts_and_recipes: FakeBridgeState) -> None:
         manager = make_manager()
         with pytest.raises(FolderNotFound, match="receipts"):
-            await mark_messages_impl(manager, uids=[1], folder="recipts", mark="read")
+            await mark_messages_impl(
+                manager, uids=[1], folder="recipts", mark="read", uidvalidity=1
+            )
 
     async def test_delete_folder(self, bridge_with_receipts_and_recipes: FakeBridgeState) -> None:
         settings = make_settings()
         manager = make_manager()
         with pytest.raises(FolderNotFound, match="receipts"):
-            await delete_messages_impl(settings, manager, uids=[1], folder="recipts")
+            await delete_messages_impl(settings, manager, uids=[1], folder="recipts", uidvalidity=1)
 
     async def test_create_parent_folder(
         self, bridge_with_receipts_and_recipes: FakeBridgeState

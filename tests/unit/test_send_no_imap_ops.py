@@ -77,11 +77,12 @@ async def test_reply_send_only_reads_parent_never_appends(
     appended: list[Any] = []
 
     class _ReadOnlyIMAP:
-        async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any]:
+        async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any, int]:
             return (
                 folder,
                 b"From: x@example.com\r\nSubject: Hi\r\nMessage-ID: <p@example.com>\r\n\r\nb\r\n",
                 (),
+                1,
             )
 
         async def append_draft(self, *a: Any, **k: Any) -> int:

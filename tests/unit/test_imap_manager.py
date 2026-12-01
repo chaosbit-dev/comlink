@@ -105,7 +105,7 @@ class TestMailboxes:
     async def test_resolve_clean_name_selects_raw(self, bridge: FakeBridgeState) -> None:
         bridge.search_uids["Folders/receipts"] = [1]
         manager = make_manager()
-        clean, total, _page = await manager.fetch_summary_page(
+        clean, total, _page, _validity = await manager.fetch_summary_page(
             "receipts", ["ALL"], limit=25, offset=0
         )
         assert clean == "receipts"
@@ -114,7 +114,7 @@ class TestMailboxes:
 
     async def test_resolve_is_case_insensitive(self, bridge: FakeBridgeState) -> None:
         manager = make_manager()
-        clean, _total, _page = await manager.fetch_summary_page(
+        clean, _total, _page, _validity = await manager.fetch_summary_page(
             "inbox", ["ALL"], limit=25, offset=0
         )
         assert clean == "INBOX"
@@ -129,10 +129,14 @@ class TestSummaryPage:
     async def test_newest_first_pagination(self, bridge: FakeBridgeState) -> None:
         bridge.search_uids["INBOX"] = [3, 1, 10, 7, 5, 2, 9, 4, 8, 6]
         manager = make_manager()
-        _clean, total, page = await manager.fetch_summary_page("INBOX", ["ALL"], limit=3, offset=0)
+        _clean, total, page, _validity = await manager.fetch_summary_page(
+            "INBOX", ["ALL"], limit=3, offset=0
+        )
         assert total == 10
         assert [uid for uid, _ in page] == [10, 9, 8]
-        _clean, _total, page = await manager.fetch_summary_page("INBOX", ["ALL"], limit=3, offset=8)
+        _clean, _total, page, _validity = await manager.fetch_summary_page(
+            "INBOX", ["ALL"], limit=3, offset=8
+        )
         assert [uid for uid, _ in page] == [2, 1]
 
     async def test_mailbox_reselected_every_call(self, bridge: FakeBridgeState) -> None:
@@ -146,7 +150,7 @@ class TestSummaryPage:
     async def test_empty_page_does_not_fetch(self, bridge: FakeBridgeState) -> None:
         bridge.search_uids["INBOX"] = [1]
         manager = make_manager()
-        _clean, total, page = await manager.fetch_summary_page(
+        _clean, total, page, _validity = await manager.fetch_summary_page(
             "INBOX", ["ALL"], limit=25, offset=10
         )
         assert total == 1
@@ -161,7 +165,7 @@ class TestSearchMailboxes:
             bridge.search_uids[raw] = [1]
         manager = make_manager()
         hits = await manager.search_mailboxes(["TEXT", "x"], folder=None, cap=100)
-        folders_hit = {name for name, _uid, _data in hits}
+        folders_hit = {name for name, _uid, _data, _validity in hits}
         assert folders_hit == {"INBOX", "Sent", "receipts"}
 
     async def test_all_mail_searched_when_explicitly_requested(
@@ -170,8 +174,8 @@ class TestSearchMailboxes:
         bridge.search_uids["All Mail"] = [5, 6]
         manager = make_manager()
         hits = await manager.search_mailboxes(["TEXT", "x"], folder="All Mail", cap=100)
-        assert {name for name, _uid, _data in hits} == {"All Mail"}
-        assert sorted(uid for _name, uid, _data in hits) == [5, 6]
+        assert {name for name, _uid, _data, _validity in hits} == {"All Mail"}
+        assert sorted(uid for _name, uid, _data, _validity in hits) == [5, 6]
 
     async def test_cap_limits_total_results(self, bridge: FakeBridgeState) -> None:
         bridge.search_uids["INBOX"] = [1, 2, 3, 4, 5]
@@ -185,7 +189,7 @@ class TestFetchRawMessage:
     async def test_returns_body_and_flags(self, bridge: FakeBridgeState) -> None:
         bridge.raw_messages[("INBOX", 42)] = b"From: a@b.c\r\n\r\nhello"
         manager = make_manager()
-        clean, raw, flags = await manager.fetch_raw_message("INBOX", 42)
+        clean, raw, flags, _validity = await manager.fetch_raw_message("INBOX", 42)
         assert clean == "INBOX"
         assert raw == b"From: a@b.c\r\n\r\nhello"
         assert flags == (b"\\Seen",)
@@ -210,7 +214,7 @@ class TestStaleUidWrites:
     async def test_single_move_absent_uid_mutates_nothing(self, bridge: FakeBridgeState) -> None:
         bridge.absent_uids = {11}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [11])
+        result = await manager.move_messages("INBOX", "receipts", [11], uidvalidity=1)
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [11]
         assert result.failed[0].ok is False
@@ -226,7 +230,7 @@ class TestStaleUidWrites:
         bridge.folders.append(((), "Trash"))
         bridge.absent_uids = {3}
         manager = make_manager()
-        result = await manager.move_to_trash("INBOX", [3])
+        result = await manager.move_to_trash("INBOX", [3], uidvalidity=1)
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [3]
         assert "not present" in (result.failed[0].error or "")
@@ -237,7 +241,7 @@ class TestStaleUidWrites:
     async def test_single_mark_absent_uid_mutates_nothing(self, bridge: FakeBridgeState) -> None:
         bridge.absent_uids = {7}
         manager = make_manager()
-        result = await manager.mark_messages("INBOX", [7], "read")
+        result = await manager.mark_messages("INBOX", [7], "read", uidvalidity=1)
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [7]
         assert "not present" in (result.failed[0].error or "")
@@ -250,10 +254,10 @@ class TestStaleUidWrites:
         # no whole-batch abort and no EXPUNGE (Epic 2 partial-success model preserved).
         bridge.absent_uids = {11}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == [10, 12]
         assert [item.uid for item in result.failed] == [11]
-        assert "UIDVALIDITY changed" in (result.failed[0].error or "")
+        assert "not present" in (result.failed[0].error or "")
         # Only the present UIDs were copied/flagged — never the stale one.
         assert bridge.copies == [([10], "Folders/receipts"), ([12], "Folders/receipts")]
         assert bridge.added_flags == [([10], [DELETED_FLAG]), ([12], [DELETED_FLAG])]
@@ -263,7 +267,7 @@ class TestStaleUidWrites:
     async def test_batch_mark_one_absent_uid_partial_success(self, bridge: FakeBridgeState) -> None:
         bridge.absent_uids = {8}
         manager = make_manager()
-        result = await manager.mark_messages("INBOX", [7, 8], "flagged")
+        result = await manager.mark_messages("INBOX", [7, 8], "flagged", uidvalidity=1)
         assert result.succeeded == [7]
         assert [item.uid for item in result.failed] == [8]
         assert "not present" in (result.failed[0].error or "")
@@ -296,7 +300,7 @@ class TestSearchCriteria:
 class TestMoveMessages:
     async def test_copy_then_mark_deleted_no_expunge(self, bridge: FakeBridgeState) -> None:
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11], uidvalidity=1)
         assert result.succeeded == [10, 11]
         assert result.failed == []
         # Source selected non-readonly (first non-readonly select in the codebase).
@@ -312,7 +316,7 @@ class TestMoveMessages:
     ) -> None:
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="label, not a folder"):
-            await manager.move_messages("INBOX", "news", [1, 2])
+            await manager.move_messages("INBOX", "news", [1, 2], uidvalidity=1)
         # No server-side mutation occurred — rejection happens before any COPY/select.
         assert bridge.copies == []
         assert bridge.added_flags == []
@@ -321,7 +325,7 @@ class TestMoveMessages:
     async def test_partial_success_reported(self, bridge: FakeBridgeState) -> None:
         bridge.fail_copy_uids = {11}
         manager = make_manager()
-        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12])
+        result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == [10, 12]
         assert [item.uid for item in result.failed] == [11]
         assert result.failed[0].ok is False
@@ -343,7 +347,7 @@ class TestMarkMessages:
     ) -> None:
         bridge.search_uids["INBOX"] = []
         manager = make_manager()
-        result = await manager.mark_messages("INBOX", [7], mark)  # type: ignore[arg-type]
+        result = await manager.mark_messages("INBOX", [7], mark, uidvalidity=1)  # type: ignore[arg-type]
         assert result.succeeded == [7]
         assert bridge.clients[0].selects == [("INBOX", False)]
         if added:
@@ -358,7 +362,7 @@ class TestMoveToTrash:
     async def test_moves_to_trash_via_copy(self, bridge: FakeBridgeState) -> None:
         bridge.folders.append(((), "Trash"))
         manager = make_manager()
-        result = await manager.move_to_trash("INBOX", [3])
+        result = await manager.move_to_trash("INBOX", [3], uidvalidity=1)
         assert result.succeeded == [3]
         assert bridge.copies == [([3], "Trash")]
         assert bridge.added_flags == [([3], [DELETED_FLAG])]
@@ -368,7 +372,7 @@ class TestMoveToTrash:
         bridge.folders.append(((), "Trash"))
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="protected"):
-            await manager.move_to_trash("Trash", [3])
+            await manager.move_to_trash("Trash", [3], uidvalidity=1)
         assert bridge.copies == []
         assert bridge.added_flags == []
 
@@ -377,7 +381,7 @@ class TestMoveToTrash:
         bridge.folders.append(((), "Trash"))
         manager = make_manager()
         with pytest.raises(InvalidTarget, match="protected"):
-            await manager.move_to_trash("Spam", [3])
+            await manager.move_to_trash("Spam", [3], uidvalidity=1)
         assert bridge.copies == []
 
 

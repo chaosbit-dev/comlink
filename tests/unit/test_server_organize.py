@@ -32,15 +32,19 @@ class FakeManager:
         self.create_calls: list[tuple[str, str, str | None]] = []
         self.trash_raises: Exception | None = None
 
-    async def move_messages(self, source: str, dest: str, uids: list[int]) -> BatchResult:
+    async def move_messages(
+        self, source: str, dest: str, uids: list[int], *, uidvalidity: int
+    ) -> BatchResult:
         self.move_calls.append((source, dest, uids))
         return BatchResult(folder=source, succeeded=list(uids))
 
-    async def mark_messages(self, folder: str, uids: list[int], mark: str) -> BatchResult:
+    async def mark_messages(
+        self, folder: str, uids: list[int], mark: str, *, uidvalidity: int
+    ) -> BatchResult:
         self.mark_calls.append((folder, uids, mark))
         return BatchResult(folder=folder, succeeded=list(uids))
 
-    async def move_to_trash(self, folder: str, uids: list[int]) -> BatchResult:
+    async def move_to_trash(self, folder: str, uids: list[int], *, uidvalidity: int) -> BatchResult:
         if self.trash_raises is not None:
             raise self.trash_raises
         self.trash_calls.append((folder, uids))
@@ -73,13 +77,14 @@ class TestBatchLimits:
                 uids=list(range(MAX_BATCH_UIDS + 1)),
                 source_folder="INBOX",
                 destination_folder="receipts",
+                uidvalidity=1,
             )
         assert manager.move_calls == []
 
     async def test_empty_uids_rejected(self) -> None:
         manager = FakeManager()
         with pytest.raises(ComlinkError, match="at least one UID"):
-            await mark_messages_impl(manager, uids=[], folder="INBOX", mark="read")  # type: ignore[arg-type]
+            await mark_messages_impl(manager, uids=[], folder="INBOX", mark="read", uidvalidity=1)  # type: ignore[arg-type]
 
 
 class TestMovePayload:
@@ -90,6 +95,7 @@ class TestMovePayload:
             uids=[1, 2],
             source_folder="INBOX",
             destination_folder="receipts",
+            uidvalidity=1,
         )
         assert payload["folder"] == "INBOX"
         assert payload["succeeded"] == [1, 2]
@@ -99,7 +105,13 @@ class TestMovePayload:
 class TestMarkPayload:
     async def test_mark_payload_includes_mark(self) -> None:
         manager = FakeManager()
-        payload = await mark_messages_impl(manager, uids=[5], folder="INBOX", mark="flagged")  # type: ignore[arg-type]
+        payload = await mark_messages_impl(
+            manager,  # type: ignore[arg-type]
+            uids=[5],
+            folder="INBOX",
+            mark="flagged",
+            uidvalidity=1,
+        )
         assert payload["mark"] == "flagged"
         assert manager.mark_calls == [("INBOX", [5], "flagged")]
 
@@ -113,6 +125,7 @@ class TestDeleteAudit:
             manager,  # type: ignore[arg-type]
             uids=[1, 2],
             folder="INBOX",
+            uidvalidity=1,
         )
         assert payload["destination"] == "Trash"
         entries = _read_audit(tmp_path / "audit.jsonl")
@@ -132,6 +145,7 @@ class TestDeleteAudit:
                 manager,  # type: ignore[arg-type]
                 uids=[1],
                 folder="Trash",
+                uidvalidity=1,
             )
         assert _read_audit(tmp_path / "audit.jsonl") == []
 

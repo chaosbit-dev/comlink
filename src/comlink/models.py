@@ -34,6 +34,7 @@ class MessageSummary(ComlinkModel):
     """Envelope summary returned by list/search tools (§6)."""
 
     uid: int
+    uidvalidity: int
     folder: str
     from_: str = Field(alias="from", default="")
     to: list[str] = Field(default_factory=list)
@@ -56,6 +57,7 @@ class MessageDetail(ComlinkModel):
     """Full message view returned by proton_get_message (§6)."""
 
     uid: int
+    uidvalidity: int
     folder: str
     from_: str = Field(alias="from", default="")
     to: list[str] = Field(default_factory=list)

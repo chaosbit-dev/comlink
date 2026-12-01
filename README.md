@@ -232,6 +232,10 @@ have a specific reason, and keep the allowlist tight when you turn it on.
 - **Audit trail.** Every send and delete appends a line to `COMLINK_AUDIT_LOG`
   (`~/.comlink/audit.jsonl` by default) with enough detail to reconstruct what an agent did.
 
+### UIDs and UIDVALIDITY go together
+
+`proton_list_messages` returns the folder's `uidvalidity`, and every message in list/search results and `proton_get_message` carries one. `proton_move_messages`, `proton_mark_messages` and `proton_delete_messages` require `uidvalidity` (of the source folder) alongside the UIDs and refuse the whole call, touching nothing, if it no longer matches. This stops a UID from a list taken before a Bridge resync from acting on a different message.
+
 ---
 
 ## 9. Troubleshooting
@@ -243,7 +247,7 @@ have a specific reason, and keep the allowlist tight when you turn it on.
 | `FolderNotFound` | Misspelled folder name | Use `proton_list_folders`; the error includes fuzzy suggestions. |
 | `InvalidTarget` — "is a label, not a folder" | Tried to move into a label | Labels coexist with folders in Proton; move into a folder, or apply labels from a Proton client. |
 | `SendBlocked` | Send gate / allowlist / rate limit | The message names which layer; adjust `COMLINK_ALLOW_SEND`, `COMLINK_SEND_ALLOWLIST`, or wait out the rate limit. |
-| `UidStale` — "UIDVALIDITY changed" | Cached UIDs went stale | Re-run `proton_list_messages` / `proton_search_messages` and retry with fresh UIDs. |
+| `UidStale` — "UIDVALIDITY changed from X to Y" | The folder's UIDs were reassigned (e.g. Bridge resync after a password change) since you listed them | Nothing was touched. Re-run `proton_list_messages` / `proton_search_messages` and retry with the fresh UIDs **and** their `uidvalidity`. |
 | `proton_send_message` not in tool list | `COMLINK_ALLOW_SEND` is not `true` | Intentional — set it to `true` (and an allowlist) to register the tool. |
 
 Error classes match the design doc §8 taxonomy; every message tells the agent what to do next.

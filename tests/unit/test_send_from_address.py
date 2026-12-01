@@ -294,9 +294,9 @@ class ParentManager(FakeManager):
         super().__init__(name)
         self.fetched: list[tuple[str, int]] = []
 
-    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any]:
+    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any, int]:
         self.fetched.append((folder, uid))
-        return folder, PARENT, ()
+        return folder, PARENT, (), 1
 
 
 class TestCrossAddressReply:
