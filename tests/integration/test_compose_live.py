@@ -59,21 +59,24 @@ class TestDraftRoundTrip:
             body_text=f"Test draft {marker}",
         )
         assert created["folder"] == "Drafts"
-        uid = int(created["uid"])
         try:
             listing = await list_messages_impl(imap, folder="Drafts", limit=50)
             subjects = {m["subject"] for m in listing["messages"]}
             assert subject in subjects, "New draft should be visible in Drafts."
         finally:
-            # Clean up: move the draft to Trash (no EXPUNGE).
-            drafts = await list_messages_impl(imap, folder="Drafts", limit=1)
-            await delete_messages_impl(
-                settings,
-                imap,
-                uids=[uid],
-                folder="Drafts",
-                uidvalidity=int(drafts["uidvalidity"]),
-            )
+            # Clean up: move the draft to Trash (no EXPUNGE). Find it by subject in
+            # one fresh listing and use that listing's UID and UIDVALIDITY together,
+            # so the echoed token matches the moment the UID was learned.
+            drafts = await list_messages_impl(imap, folder="Drafts", limit=50)
+            for message in drafts["messages"]:
+                if message["subject"] == subject:
+                    await delete_messages_impl(
+                        settings,
+                        imap,
+                        uids=[int(message["uid"])],
+                        folder="Drafts",
+                        uidvalidity=int(message["uidvalidity"]),
+                    )
 
 
 @_write_guard

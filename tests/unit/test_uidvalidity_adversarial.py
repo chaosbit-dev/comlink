@@ -38,7 +38,7 @@ class TestAllUidsStale:
         assert result.succeeded == []
         assert [item.uid for item in result.failed] == [10, 11, 12]
         for item in result.failed:
-            assert "UIDVALIDITY changed" in (item.error or "")
+            assert "not present" in (item.error or "")
         assert bridge.copies == []
         assert bridge.added_flags == []
         assert bridge.moves == []
@@ -87,8 +87,8 @@ class TestThreeWayPartition:
         assert result.succeeded == [10]
         failed = {item.uid: (item.error or "") for item in result.failed}
         assert set(failed) == {11, 12}
-        assert "UIDVALIDITY changed" in failed[11]
-        assert "UIDVALIDITY" not in failed[12]  # a real COPY rejection, not staleness
+        assert "not present" in failed[11]
+        assert "not present" not in failed[12]  # a real COPY rejection, not absence
         # Only the present, copyable UID moved.
         assert bridge.copies == [([10], "Folders/receipts")]
         assert bridge.added_flags == [([10], [DELETED_FLAG])]

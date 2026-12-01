@@ -151,16 +151,15 @@ class UidStale(ComlinkError):
     def for_uid(cls, uid: int, folder: str) -> UidStale:
         """Per-UID variant for write ops (move/delete/mark).
 
-        A UID the caller learned from an earlier list/search is no longer present
-        in the freshly re-selected mailbox — the UIDVALIDITY context that produced
-        it is stale (Bridge restart/resync, §3.5) or the message already moved. No
-        other message was touched.
+        Write ops have already confirmed the caller's UIDVALIDITY matches, so a UID
+        missing from the freshly re-selected mailbox means that message was removed
+        or already moved, not that UIDs were reassigned. No other message was
+        touched.
         """
         return cls(
-            f"UID {uid} is not present in {folder} (UIDVALIDITY changed or the "
-            "message already moved). No other message was touched. Re-run "
-            "proton_list_messages or proton_search_messages to get fresh UIDs, "
-            "then retry."
+            f"UID {uid} is not present in {folder} (the message was removed or "
+            "already moved). No other message was touched. Re-run "
+            "proton_list_messages or proton_search_messages to get fresh UIDs."
         )
 
 

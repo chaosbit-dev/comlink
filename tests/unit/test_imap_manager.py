@@ -257,7 +257,7 @@ class TestStaleUidWrites:
         result = await manager.move_messages("INBOX", "receipts", [10, 11, 12], uidvalidity=1)
         assert result.succeeded == [10, 12]
         assert [item.uid for item in result.failed] == [11]
-        assert "UIDVALIDITY changed" in (result.failed[0].error or "")
+        assert "not present" in (result.failed[0].error or "")
         # Only the present UIDs were copied/flagged — never the stale one.
         assert bridge.copies == [([10], "Folders/receipts"), ([12], "Folders/receipts")]
         assert bridge.added_flags == [([10], [DELETED_FLAG]), ([12], [DELETED_FLAG])]

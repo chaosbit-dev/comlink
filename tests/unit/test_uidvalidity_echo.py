@@ -7,11 +7,18 @@ search / get and echoed on move / mark / delete closes that gap.
 
 from __future__ import annotations
 
-import pytest
+from pathlib import Path
+from typing import Any
 
+import pytest
+from mcp import Client
+
+from comlink import server as server_module
 from comlink.bridge.imap import _uidvalidity
 from comlink.errors import ComlinkError, UidStale
 from comlink.server import (
+    create_server,
+    delete_messages_impl,
     get_message_impl,
     list_messages_impl,
     mark_messages_impl,
@@ -19,6 +26,7 @@ from comlink.server import (
     search_messages_impl,
 )
 
+from ..conftest import make_settings
 from .conftest import FakeBridgeState, make_manager
 
 STALE = "UIDVALIDITY changed from 1 to 2"
@@ -72,6 +80,52 @@ class TestMismatchRefusesWholeCall:
             await manager.mark_messages("INBOX", [5], "read", uidvalidity=1)
         assert bridge.present_fetch_drops == 5
 
+    async def test_move_and_delete_refuse_before_the_presence_fetch(
+        self, bridge: FakeBridgeState
+    ) -> None:
+        # Move and delete reach _present_uids via _copy_and_mark_deleted; the token
+        # check must fire first, so the (droppable) presence FETCH is never reached.
+        bridge.folders.append(((), "Trash"))
+        bridge.uidvalidity["INBOX"] = 2
+        bridge.present_fetch_drops = 5
+        manager = make_manager()
+        with pytest.raises(UidStale, match=STALE):
+            await manager.move_messages("INBOX", "receipts", [5], uidvalidity=1)
+        with pytest.raises(UidStale, match=STALE):
+            await manager.move_to_trash("INBOX", [5], uidvalidity=1)
+        assert bridge.present_fetch_drops == 5
+        _assert_nothing_mutated(bridge)
+
+    async def test_delete_impl_refusal_mutates_nothing_and_writes_no_audit(
+        self, bridge: FakeBridgeState, tmp_path: Path
+    ) -> None:
+        bridge.folders.append(((), "Trash"))
+        bridge.uidvalidity["INBOX"] = 2
+        audit = tmp_path / "audit.jsonl"
+        settings = make_settings(audit_log=audit)
+        with pytest.raises(UidStale, match=STALE):
+            await delete_messages_impl(
+                settings, make_manager(), uids=[5], folder="INBOX", uidvalidity=1
+            )
+        _assert_nothing_mutated(bridge)
+        assert not audit.exists() or audit.read_text() == ""
+
+    async def test_delete_impl_with_matching_token_deletes_and_audits(
+        self, bridge: FakeBridgeState, tmp_path: Path
+    ) -> None:
+        bridge.folders.append(((), "Trash"))
+        bridge.uidvalidity["INBOX"] = 2
+        audit = tmp_path / "audit.jsonl"
+        payload = await delete_messages_impl(
+            make_settings(audit_log=audit),
+            make_manager(),
+            uids=[5],
+            folder="INBOX",
+            uidvalidity=2,
+        )
+        assert payload["succeeded"] == [5]
+        assert len(audit.read_text().splitlines()) == 1
+
     async def test_token_is_per_folder(self, bridge: FakeBridgeState) -> None:
         # The destination's UIDVALIDITY is irrelevant; only the source's is echoed.
         bridge.uidvalidity["Folders/receipts"] = 77
@@ -106,6 +160,49 @@ class TestMatchingTokenWorks:
         with pytest.raises(UidStale):
             await mark_messages_impl(manager, uids=[1], folder="INBOX", mark="read", uidvalidity=1)
         _assert_nothing_mutated(bridge)
+
+
+class TestToolsForwardTheToken:
+    """The registered tools hand the caller's ``uidvalidity`` to the impl unchanged."""
+
+    @pytest.mark.parametrize(
+        ("tool", "impl", "args"),
+        [
+            (
+                "proton_move_messages",
+                "move_messages_impl",
+                {
+                    "source_folder": "INBOX",
+                    "destination_folder": "receipts",
+                },
+            ),
+            ("proton_mark_messages", "mark_messages_impl", {"folder": "INBOX", "mark": "read"}),
+            ("proton_delete_messages", "delete_messages_impl", {"folder": "INBOX"}),
+        ],
+    )
+    async def test_tool_forwards_uidvalidity(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool: str,
+        impl: str,
+        args: dict[str, Any],
+    ) -> None:
+        seen: list[dict[str, Any]] = []
+
+        async def fake(*_a: Any, **kwargs: Any) -> dict[str, Any]:
+            seen.append(kwargs)
+            return {"succeeded": [1]}
+
+        monkeypatch.setattr(server_module, impl, fake)
+        async with Client(create_server(make_settings())) as client:
+            await client.call_tool(tool, {"uids": [1], "uidvalidity": 7, **args})
+        assert [call["uidvalidity"] for call in seen] == [7]
+
+    async def test_tools_require_uidvalidity(self) -> None:
+        async with Client(create_server(make_settings())) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+        for name in ("proton_move_messages", "proton_mark_messages", "proton_delete_messages"):
+            assert "uidvalidity" in tools[name].input_schema["required"], name
 
 
 class TestTokenOnReadResults:
