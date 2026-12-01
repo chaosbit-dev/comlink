@@ -44,7 +44,6 @@ from comlink.drafts import (
     DraftLedger,
     FolderMessage,
     content_fingerprint,
-    fingerprint_counts,
     folder_message,
     ledger_timestamp,
     match_record,
@@ -1227,8 +1226,8 @@ async def list_drafts_impl(
 ) -> dict[str, Any]:
     """Ledger records joined with where each draft sits now (never bodies)."""
     limit = max(1, min(limit, MAX_LIMIT))
-    records = ledger.records()
-    counts = fingerprint_counts(records)
+    everything = ledger.records()
+    records = everything
     if address is not None and address.strip():
         wanted = normalize_address(address)
         records = [r for r in records if normalize_address(str(r["from_address"])) == wanted]
@@ -1247,9 +1246,9 @@ async def list_drafts_impl(
     out: list[dict[str, Any]] = []
     for record in chosen:
         drafts, approved, error = where[normalize_address(str(record["from_address"]))]
-        if match_record(record, approved, counts)[0] is not None:
+        if match_record(record, approved, everything)[0] is not None:
             location = "Approved"
-        elif match_record(record, drafts, counts)[0] is not None:
+        elif match_record(record, drafts, everything)[0] is not None:
             location = "Drafts"
         else:
             location = "unknown" if error else "gone"
@@ -1320,7 +1319,7 @@ async def send_draft_impl(
     approved = await _folder_messages(manager, "approved", full=True)
     if approved is None:
         raise SendBlocked.approved_folder_missing(sender)
-    found, ambiguous = match_record(record, approved, fingerprint_counts(ledger.records()))
+    found, ambiguous = match_record(record, approved, ledger.records())
     if found is None:
         raise (
             SendBlocked.draft_ambiguous(message_id)
@@ -1345,7 +1344,15 @@ async def send_draft_impl(
     rate_limiter.reserve(now, settings.send_max_per_hour)
     try:
         try:
-            claimed = ledger.transition(ledger_id, PENDING, SENDING, sending_at=ledger_timestamp())
+            claimed = ledger.transition(
+                ledger_id,
+                PENDING,
+                SENDING,
+                sending_at=ledger_timestamp(),
+                # Which approved message this send used up: no other draft may reuse it.
+                claimed_header_id=found.header_id,
+                claimed_fingerprint=found.fingerprint,
+            )
         except OSError as exc:
             raise SendBlocked.draft_ledger_unwritable() from exc
         if not claimed:

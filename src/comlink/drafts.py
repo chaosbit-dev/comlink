@@ -23,7 +23,6 @@ import logging
 import os
 import threading
 import uuid
-from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -128,9 +127,11 @@ class DraftLedger:
             value = json.loads(line)
         except ValueError:
             return None
-        return (
-            value if isinstance(value, dict) and isinstance(value.get("ledger_id"), str) else None
-        )
+        # A record missing any field the code indexes is as good as unreadable.
+        required = ("ledger_id", "message_id", "from_address")
+        if isinstance(value, dict) and all(isinstance(value.get(k), str) for k in required):
+            return value
+        return None
 
     def _write_lines(self, lines: list[str]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,13 +230,16 @@ def folder_message(uid: int, msg: EmailMessage, *, full: bool) -> FolderMessage:
 def match_record(
     record: dict[str, Any],
     messages: list[FolderMessage],
-    fingerprint_counts: Counter[tuple[str, str]],
+    all_records: list[dict[str, Any]],
 ) -> tuple[FolderMessage | None, bool]:
     """Find the message for *record*: RFC Message-ID, then Bridge id, then fingerprint.
 
-    Returns (message, ambiguous). The fingerprint step is used only when no other
-    ledger record for the same address shares the fingerprint, so one approval of
-    identical content cannot be claimed by a second (or an already-sent) draft.
+    Returns (message, ambiguous). The fingerprint step never hands out an approval that
+    is already spoken for: a message whose id belongs to another ledger record (an
+    edited-in-place approval of that draft) or that another record already claimed when
+    it sent is skipped, and so is one whose content another record shares. Sent drafts
+    stay in Approved, so without this a new draft copying an approved (edited) message
+    would replay the approval.
     """
     for field in ("message_id", "bridge_message_id"):
         wanted = record.get(field)
@@ -244,22 +248,34 @@ def match_record(
                 if msg.header_id == wanted:
                     return msg, False
     fp = record.get("fingerprint")
-    if fp:
-        hits = [m for m in messages if m.fingerprint == fp]
-        if hits:
-            owner = normalize_address(str(record.get("from_address", "")))
-            if fingerprint_counts[(owner, fp)] > 1:
-                return None, True
-            return hits[0], False
-    return None, False
-
-
-def fingerprint_counts(records: Iterable[dict[str, Any]]) -> Counter[tuple[str, str]]:
-    return Counter(
-        (normalize_address(str(r.get("from_address", ""))), str(r["fingerprint"]))
-        for r in records
-        if r.get("fingerprint")
+    if not fp:
+        return None, False
+    others = [r for r in all_records if r.get("ledger_id") != record.get("ledger_id")]
+    claimed_ids = {
+        r[k]
+        for r in others
+        for k in ("message_id", "bridge_message_id", "claimed_header_id")
+        if r.get(k)
+    }
+    claimed_fps = {r["claimed_fingerprint"] for r in others if r.get("claimed_fingerprint")}
+    hits = [
+        m
+        for m in messages
+        if m.fingerprint == fp
+        and m.header_id not in claimed_ids
+        and m.fingerprint not in claimed_fps
+    ]
+    if not hits:
+        return None, False
+    owner = normalize_address(str(record["from_address"]))
+    twins = sum(
+        1
+        for r in all_records
+        if r.get("fingerprint") == fp and normalize_address(str(r["from_address"])) == owner
     )
+    if twins > 1:
+        return None, True
+    return hits[0], False
 
 
 def recipients_differ(record: dict[str, Any], current: dict[str, list[str]]) -> bool:

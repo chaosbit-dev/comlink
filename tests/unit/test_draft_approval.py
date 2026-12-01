@@ -439,6 +439,66 @@ class TestOutgoingHeaders:
         assert str(sent["Subject"]) == "Hello"
 
 
+class TestApprovalReplay:
+    """An approval is used once: a new draft must not re-use an approved message."""
+
+    @staticmethod
+    def _edit_body(msg: EmailMessage) -> None:
+        msg.set_content("Body Brandon edited in the app")
+
+    async def test_copy_of_edited_sent_message_cannot_replay_the_approval(
+        self, tmp_path: Path, smtp_calls: list[dict[str, Any]]
+    ) -> None:
+        env = Env(tmp_path, FakeMailbox())
+        a = await env.save()
+        env.box.approve(_uid_of(env), self._edit_body)  # id kept, content now differs
+        await env.send(a["message_id"])
+        # The agent reads the approved message and saves a draft with exactly that content.
+        b = await env.save(body_text="Body Brandon edited in the app")
+        with pytest.raises(SendBlocked, match="Ask Brandon to approve"):
+            await env.send(b["message_id"])
+        assert len(smtp_calls) == 1
+        assert env.ledger.records()[1]["state"] == "pending"
+
+    async def test_copy_of_edited_approval_before_the_original_is_sent(
+        self, tmp_path: Path, smtp_calls: list[dict[str, Any]]
+    ) -> None:
+        env = Env(tmp_path, FakeMailbox())
+        a = await env.save()
+        env.box.approve(_uid_of(env), self._edit_body)
+        b = await env.save(body_text="Body Brandon edited in the app")
+        with pytest.raises(SendBlocked):
+            await env.send(b["message_id"])
+        await env.send(a["message_id"])  # the original owner still gets it
+        assert len(smtp_calls) == 1
+
+    async def test_fingerprint_matched_approval_is_claimed_when_sent(
+        self, tmp_path: Path, smtp_calls: list[dict[str, Any]]
+    ) -> None:
+        env = Env(tmp_path, FakeMailbox())
+        a = await env.save()
+
+        def new_id(msg: EmailMessage) -> None:
+            del msg["Message-ID"]
+            msg["Message-ID"] = "<rewritten@protonmail.internalid>"
+
+        env.box.approve(_uid_of(env), new_id)
+        await env.send(a["message_id"])
+        await env.save()  # identical content again
+        (_a, b) = env.ledger.records()
+        with pytest.raises(SendBlocked):
+            await env.send(b["message_id"])
+        assert len(smtp_calls) == 1
+
+    async def test_ledger_line_missing_from_address_is_skipped_not_fatal(
+        self, tmp_path: Path
+    ) -> None:
+        env = Env(tmp_path, FakeMailbox())
+        env.ledger.path.write_text('{"ledger_id": "x", "message_id": "<x>", "state": "pending"}\n')
+        await env.save()
+        assert len(await env.listing()) == 1
+
+
 class TestMatchChain:
     async def test_matches_by_bridge_id(
         self, tmp_path: Path, smtp_calls: list[dict[str, Any]]
@@ -578,14 +638,18 @@ class TestRateLimitAndFailure:
 class TestLedgerFile:
     def test_transition_is_atomic_and_leaves_no_temp_file(self, tmp_path: Path) -> None:
         ledger = DraftLedger(tmp_path / "drafts.jsonl")
-        ledger.add({"ledger_id": "a", "message_id": "<a>", "state": "pending"})
+        ledger.add(
+            {"ledger_id": "a", "message_id": "<a>", "from_address": BRANDON, "state": "pending"}
+        )
         assert ledger.transition("a", "pending", "sending")
         assert not ledger.transition("a", "pending", "sending")  # only one claimant wins
         assert [p.name for p in tmp_path.iterdir()] == ["drafts.jsonl"]
         assert ledger.records()[0]["state"] == "sending"
 
     def test_survives_restart(self, tmp_path: Path) -> None:
-        DraftLedger(tmp_path / "drafts.jsonl").add({"ledger_id": "a", "message_id": "<a>"})
+        DraftLedger(tmp_path / "drafts.jsonl").add(
+            {"ledger_id": "a", "message_id": "<a>", "from_address": BRANDON}
+        )
         assert DraftLedger(tmp_path / "drafts.jsonl").find("<a>") is not None
 
     def test_unreadable_file_yields_nothing(self, tmp_path: Path) -> None:

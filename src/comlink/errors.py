@@ -178,7 +178,9 @@ class SendBlocked(ComlinkError):
             f"Send blocked: draft '{key}' is not in the Approved folder. Ask Brandon to "
             "approve it by moving it into the 'Approved' folder in a Proton client. If he "
             "just did, Bridge shows the move only after about a minute: wait about two "
-            "minutes and retry (proton_list_drafts shows its state)."
+            "minutes and retry (proton_list_drafts shows its state). Only the newest 50 "
+            "messages in Approved are considered, so if it holds more, ask Brandon to "
+            "move old sent drafts out of it."
         )
 
     @classmethod
