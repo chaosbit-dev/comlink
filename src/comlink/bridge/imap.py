@@ -17,7 +17,7 @@ import imaplib
 import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal, TypeVar
 
 import anyio
@@ -339,6 +339,41 @@ class ImapConnectionManager:
             )
             page = [(uid, fetched.get(uid, {})) for uid in page_uids]
             return entry.name, total, page, uidvalidity
+
+        return await self._call(op)
+
+    async def fetch_arrivals_after(
+        self, folder: str, criteria: list[Any], after: datetime
+    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
+        """One poll of proton_wait_for_message: hits whose INTERNALDATE is after *after*.
+
+        IMAP SEARCH SINCE is date-only (RFC 3501), so the caller's criteria only
+        narrow to the day; the time-of-day cut is made here on FETCH INTERNALDATE.
+        One locked call per poll (the lock is never held across the caller's sleeps).
+        Returns (clean folder name, the folder's UIDVALIDITY, matches oldest-arrival
+        first as (uid, fetch data)).
+        """
+
+        def op(client: Any) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
+            entry = self._resolve_sync(client, folder)
+            uidvalidity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
+            uids = sorted(client.search(criteria))
+            fetched: dict[int, dict[bytes, Any]] = (
+                client.fetch(uids, [*SUMMARY_FETCH_KEYS, b"INTERNALDATE"]) if uids else {}
+            )
+            arrivals: list[tuple[datetime, int, dict[bytes, Any]]] = []
+            for uid in uids:
+                data = fetched.get(uid, {})
+                arrived = data.get(b"INTERNALDATE")
+                if not isinstance(arrived, datetime):
+                    continue
+                if arrived.tzinfo is None:
+                    # imapclient's default normalise_times yields naive local time.
+                    arrived = arrived.astimezone()
+                if arrived > after:
+                    arrivals.append((arrived, uid, data))
+            arrivals.sort(key=lambda item: (item[0], item[1]))
+            return entry.name, uidvalidity, [(uid, data) for _, uid, data in arrivals]
 
         return await self._call(op)
 

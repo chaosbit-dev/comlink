@@ -7,7 +7,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
@@ -325,6 +325,79 @@ async def search_messages_impl(
         "scope": folder if folder is not None else "all real folders (All Mail excluded)",
         "messages": [summary.model_dump(by_alias=True) for summary in page],
     }
+
+
+WAIT_MAX_SECONDS = 60
+WAIT_DEFAULT_SECONDS = 30
+# Polling, not IDLE: the connection manager is lock-serialized, so IDLE would pin it.
+# Never faster than 2 s against Bridge.
+WAIT_POLL_SECONDS = 3.0
+
+
+def _parse_after(after: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(after)
+    except ValueError as exc:
+        raise ComlinkError(
+            f"Invalid 'after' value {after!r}: expected an ISO 8601 datetime with a "
+            "timezone, like 2026-12-01T09:30:00+00:00."
+        ) from exc
+    if parsed.tzinfo is None:
+        raise ComlinkError(
+            f"'after' value {after!r} has no timezone. Pass an ISO 8601 datetime with "
+            "an offset or Z, like 2026-12-01T09:30:00+00:00."
+        )
+    return parsed
+
+
+async def wait_for_message_impl(
+    imap: ImapConnectionManager,
+    *,
+    after: str,
+    folder: str = "INBOX",
+    from_: str | None = None,
+    to: str | None = None,
+    subject: str | None = None,
+    query: str | None = None,
+    timeout_seconds: float = WAIT_DEFAULT_SECONDS,
+    sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Poll until a message matching the criteria arrived after *after*, or time runs out.
+
+    One IMAP call per poll with an ``anyio.sleep`` between, so the connection lock is
+    free during the wait. A timeout is a normal ``found: false`` result.
+    """
+    after_dt = _parse_after(after)
+    if not 0 <= timeout_seconds <= WAIT_MAX_SECONDS:
+        raise ComlinkError(
+            f"timeout_seconds must be between 0 and {WAIT_MAX_SECONDS}, got {timeout_seconds}. "
+            "Call again to keep waiting."
+        )
+    # SINCE is date-only and the server's idea of the day may differ by timezone, so
+    # search from the day before; the exact cut is made on INTERNALDATE.
+    since = (after_dt.date() - timedelta(days=1)).isoformat()
+    criteria = build_search_criteria(query=query, from_=from_, to=to, subject=subject, since=since)
+    started = clock()
+    deadline = started + timeout_seconds
+    while True:
+        clean_name, uidvalidity, arrivals = await imap.fetch_arrivals_after(
+            folder, criteria, after_dt
+        )
+        if arrivals:
+            uid, data = arrivals[0]
+            summary = summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity)
+            return {
+                # §7.2: subject/sender names/recipients are untrusted input.
+                "untrusted_content": UNTRUSTED_SUMMARY_BANNER,
+                "found": True,
+                "waited_seconds": round(clock() - started, 1),
+                "message": summary.model_dump(by_alias=True),
+            }
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return {"found": False, "waited_seconds": round(clock() - started, 1)}
+        await sleep(min(WAIT_POLL_SECONDS, remaining))
 
 
 async def get_message_impl(
@@ -1150,10 +1223,48 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             )
         )
 
+    @tool(annotations=_READ_ONLY)
+    async def proton_wait_for_message(
+        after: str,
+        folder: str = "INBOX",
+        from_: str | None = None,
+        to: str | None = None,
+        subject: str | None = None,
+        query: str | None = None,
+        timeout_seconds: float = WAIT_DEFAULT_SECONDS,
+        address: str | None = None,
+    ) -> str:
+        """Wait for a message that arrived after `after`, e.g. to confirm a test email.
+
+        `after` is an ISO 8601 datetime with a timezone (2026-12-01T09:30:00+00:00);
+        a message matches when its arrival time is later. Optional from_/to/subject/
+        query narrow the match. Polls every few seconds for up to `timeout_seconds`
+        (default 30, max 60). Returns the first match's summary (same shape as list
+        results, with uid and uidvalidity), or {"found": false, "waited_seconds": n}
+        on timeout — call again to keep waiting. `address` is required when several
+        are configured.
+        """
+        return _dump(
+            await on_account(
+                pool,
+                address,
+                lambda manager: wait_for_message_impl(
+                    manager,
+                    after=after,
+                    folder=folder,
+                    from_=from_,
+                    to=to,
+                    subject=subject,
+                    query=query,
+                    timeout_seconds=timeout_seconds,
+                ),
+            )
+        )
+
     # Read-only mode (§7.1 registration-time gating, mirrored): when
     # COMLINK_READ_ONLY=true, NONE of the write/organize/compose tools are
     # registered, so the entire mutating surface is invisible to the client —
-    # not registered-then-refusing. Only the five read tools above remain.
+    # not registered-then-refusing. Only the six read tools above remain.
     if not settings.read_only:
 
         @tool()
