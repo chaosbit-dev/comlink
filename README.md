@@ -200,6 +200,15 @@ structural layers**:
    capped at `COMLINK_SEND_MAX_PER_HOUR` (default 5) on a sliding window. Every send is written to
    the audit log.
 
+**Sending to anyone, with approval (draft-then-approve).** With send enabled, a draft saved by
+`proton_save_draft` (to any recipient) can be sent by `proton_send_draft` — but only after Brandon
+approves it by moving it into a top-level folder named exactly `Approved` in a Proton client
+(create that folder in each sending address's account first). Comlink refuses to move into, or
+create, a folder called `Approved`, so Claude cannot approve its own draft. The allowlist is
+replaced by that approval; the rate limit and audit still apply. `proton_list_drafts` shows each
+draft's state (`pending`, `approved`, `sending`, `sent`, `missing`); Bridge shows an approval about
+a minute after the move. Drafts are recorded in `drafts.jsonl`, beside the audit log.
+
 To enable send, set `COMLINK_ALLOW_SEND=true` **and** a non-empty `COMLINK_SEND_ALLOWLIST`:
 
 ```json
