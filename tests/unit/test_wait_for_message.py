@@ -9,7 +9,12 @@ import pytest
 
 from comlink.bridge.parsing import UNTRUSTED_SUMMARY_BANNER
 from comlink.errors import ComlinkError
-from comlink.server import WAIT_POLL_SECONDS, create_server, wait_for_message_impl
+from comlink.server import (
+    WAIT_MIN_POLL_SECONDS,
+    WAIT_POLL_SECONDS,
+    create_server,
+    wait_for_message_impl,
+)
 
 from ..conftest import make_settings
 from .conftest import FakeBridgeState, make_manager
@@ -36,6 +41,10 @@ class FakeTime:
 async def _wait(bridge: FakeBridgeState, fake: FakeTime, **kwargs: Any) -> dict[str, Any]:
     kwargs.setdefault("after", AFTER_ISO)
     return await wait_for_message_impl(make_manager(), sleep=fake.sleep, clock=fake.clock, **kwargs)
+
+
+def _naive_local(moment: datetime) -> datetime:
+    return moment.astimezone().replace(tzinfo=None)
 
 
 def _arrive(bridge: FakeBridgeState, uid: int, when: datetime, folder: str = "INBOX") -> None:
@@ -80,9 +89,41 @@ class TestWaiting:
     async def test_times_out_with_found_false(self, bridge: FakeBridgeState) -> None:
         fake = FakeTime()
         result = await _wait(bridge, fake, timeout_seconds=10)
-        assert result == {"found": False, "waited_seconds": 10.0}
-        assert all(s >= 1 for s in fake.sleeps)
-        assert sum(fake.sleeps) == 10
+        assert result == {"found": False, "waited_seconds": 9.0}
+        assert fake.sleeps == [3.0, 3.0, 3.0]
+
+    @pytest.mark.parametrize("timeout", [0, 1, 2, 4, 5.5, 10, 17, 60])
+    async def test_polls_never_closer_than_two_seconds(
+        self, bridge: FakeBridgeState, timeout: float
+    ) -> None:
+        fake = FakeTime()
+        result = await _wait(bridge, fake, timeout_seconds=timeout)
+        assert result["found"] is False
+        assert all(s >= WAIT_MIN_POLL_SECONDS for s in fake.sleeps)
+        assert result["waited_seconds"] <= timeout
+
+    async def test_summary_fetched_only_for_the_match(self, bridge: FakeBridgeState) -> None:
+        _arrive(bridge, 1, AFTER - timedelta(days=1))
+        _arrive(bridge, 2, AFTER + timedelta(minutes=1))
+        await _wait(bridge, FakeTime())
+        assert bridge.fetches == [
+            [b"INTERNALDATE"],
+            [b"ENVELOPE", b"FLAGS", b"RFC822.SIZE", b"BODYSTRUCTURE"],
+        ]
+
+    async def test_naive_internaldate_is_local_time(self, bridge: FakeBridgeState) -> None:
+        # imapclient's default (normalise_times) returns naive *local* datetimes.
+        _arrive(bridge, 3, _naive_local(AFTER - timedelta(minutes=5)))
+        _arrive(bridge, 4, _naive_local(AFTER + timedelta(minutes=5)))
+        result = await _wait(bridge, FakeTime())
+        assert result["found"] is True
+        assert result["message"]["uid"] == 4
+
+    async def test_search_hits_are_capped(self, bridge: FakeBridgeState) -> None:
+        for uid in range(1, 401):
+            _arrive(bridge, uid, AFTER - timedelta(minutes=1))
+        await _wait(bridge, FakeTime(), timeout_seconds=0)
+        assert bridge.fetch_uid_counts[0] == 250
 
     async def test_filters_same_day_message_older_than_after(self, bridge: FakeBridgeState) -> None:
         _arrive(bridge, 3, AFTER - timedelta(minutes=5))
@@ -142,6 +183,10 @@ class TestRefusals:
     async def test_non_iso(self, bridge: FakeBridgeState, bad: str) -> None:
         with pytest.raises(ComlinkError, match="ISO 8601"):
             await _wait(bridge, FakeTime(), after=bad)
+
+    async def test_year_one_after(self, bridge: FakeBridgeState) -> None:
+        with pytest.raises(ComlinkError, match="out of range"):
+            await _wait(bridge, FakeTime(), after="0001-01-01T00:00:00+00:00")
 
     @pytest.mark.parametrize("bad", [61, 3600, -1])
     async def test_timeout_out_of_range(self, bridge: FakeBridgeState, bad: float) -> None:

@@ -78,6 +78,9 @@ class FakeBridgeState:
     internaldates: dict[tuple[str, int], datetime] = field(default_factory=dict)
     # Every SEARCH criteria list issued, in order.
     searches: list[list[Any]] = field(default_factory=list)
+    # Every FETCH's keys and UID count, in order.
+    fetches: list[list[bytes]] = field(default_factory=list)
+    fetch_uid_counts: list[int] = field(default_factory=list)
 
 
 class FakeIMAPClient:
@@ -129,6 +132,8 @@ class FakeIMAPClient:
 
     def fetch(self, uids: list[int], keys: list[bytes]) -> dict[int, dict[bytes, Any]]:
         assert self.selected is not None
+        self.state.fetches.append(list(keys))
+        self.state.fetch_uid_counts.append(len(uids))
         if keys == [b"FLAGS"] and self.state.present_fetch_drops > 0:
             # Drop on the _present_uids presence check, before any mutation (§3.5).
             self.state.present_fetch_drops -= 1

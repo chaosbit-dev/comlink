@@ -343,37 +343,41 @@ class ImapConnectionManager:
         return await self._call(op)
 
     async def fetch_arrivals_after(
-        self, folder: str, criteria: list[Any], after: datetime
+        self, folder: str, criteria: list[Any], after: datetime, *, cap: int = 250
     ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
-        """One poll of proton_wait_for_message: hits whose INTERNALDATE is after *after*.
+        """One poll of proton_wait_for_message: the earliest hit with INTERNALDATE after *after*.
 
         IMAP SEARCH SINCE is date-only (RFC 3501), so the caller's criteria only
         narrow to the day; the time-of-day cut is made here on FETCH INTERNALDATE.
+        To keep the locked call cheap, only INTERNALDATE is fetched for (at most the
+        *cap* newest) hits, and the summary keys only for the one match returned.
         One locked call per poll (the lock is never held across the caller's sleeps).
-        Returns (clean folder name, the folder's UIDVALIDITY, matches oldest-arrival
-        first as (uid, fetch data)).
+        Returns (clean folder name, the folder's UIDVALIDITY, a list holding the
+        earliest-arrival match as (uid, fetch data), empty if none).
         """
 
         def op(client: Any) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
             entry = self._resolve_sync(client, folder)
             uidvalidity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
-            uids = sorted(client.search(criteria))
-            fetched: dict[int, dict[bytes, Any]] = (
-                client.fetch(uids, [*SUMMARY_FETCH_KEYS, b"INTERNALDATE"]) if uids else {}
+            uids = sorted(client.search(criteria))[-cap:]
+            dates: dict[int, dict[bytes, Any]] = (
+                client.fetch(uids, [b"INTERNALDATE"]) if uids else {}
             )
-            arrivals: list[tuple[datetime, int, dict[bytes, Any]]] = []
+            arrivals: list[tuple[datetime, int]] = []
             for uid in uids:
-                data = fetched.get(uid, {})
-                arrived = data.get(b"INTERNALDATE")
+                arrived = dates.get(uid, {}).get(b"INTERNALDATE")
                 if not isinstance(arrived, datetime):
                     continue
                 if arrived.tzinfo is None:
                     # imapclient's default normalise_times yields naive local time.
                     arrived = arrived.astimezone()
                 if arrived > after:
-                    arrivals.append((arrived, uid, data))
-            arrivals.sort(key=lambda item: (item[0], item[1]))
-            return entry.name, uidvalidity, [(uid, data) for _, uid, data in arrivals]
+                    arrivals.append((arrived, uid))
+            if not arrivals:
+                return entry.name, uidvalidity, []
+            _, first = min(arrivals)
+            fetched: dict[int, dict[bytes, Any]] = client.fetch([first], SUMMARY_FETCH_KEYS)
+            return entry.name, uidvalidity, [(first, fetched.get(first, {}))]
 
         return await self._call(op)
 

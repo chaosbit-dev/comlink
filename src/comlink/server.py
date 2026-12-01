@@ -332,6 +332,7 @@ WAIT_DEFAULT_SECONDS = 30
 # Polling, not IDLE: the connection manager is lock-serialized, so IDLE would pin it.
 # Never faster than 2 s against Bridge.
 WAIT_POLL_SECONDS = 3.0
+WAIT_MIN_POLL_SECONDS = 2.0
 
 
 def _parse_after(after: str) -> datetime:
@@ -376,7 +377,13 @@ async def wait_for_message_impl(
         )
     # SINCE is date-only and the server's idea of the day may differ by timezone, so
     # search from the day before; the exact cut is made on INTERNALDATE.
-    since = (after_dt.date() - timedelta(days=1)).isoformat()
+    try:
+        since = (after_dt.date() - timedelta(days=1)).isoformat()
+    except OverflowError as exc:
+        raise ComlinkError(
+            f"Invalid 'after' value {after!r}: the date is out of range. Pass a recent "
+            "ISO 8601 datetime with a timezone."
+        ) from exc
     criteria = build_search_criteria(query=query, from_=from_, to=to, subject=subject, since=since)
     started = clock()
     deadline = started + timeout_seconds
@@ -395,7 +402,8 @@ async def wait_for_message_impl(
                 "message": summary.model_dump(by_alias=True),
             }
         remaining = deadline - clock()
-        if remaining <= 0:
+        if remaining < WAIT_MIN_POLL_SECONDS:
+            # Too little time left for another poll at least 2 s after this one.
             return {"found": False, "waited_seconds": round(clock() - started, 1)}
         await sleep(min(WAIT_POLL_SECONDS, remaining))
 
