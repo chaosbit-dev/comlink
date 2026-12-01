@@ -955,7 +955,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                     return await fn(*args, **kw)
                 except ComlinkError as exc:
                     message = redacted_message(exc, _raw_secrets(settings))
-                    raise type(exc)(message) from exc
+                    raise ComlinkError(message) from None
 
             return register(wrapper)
 
