@@ -252,6 +252,63 @@ def _first_or_empty(items: list[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tally keys (proton_tally_messages)
+# ---------------------------------------------------------------------------
+
+TALLY_KEY_MAX_CHARS = 200
+TALLY_UNKNOWN = "(unknown)"
+TALLY_NO_LIST = "(none)"
+_ANGLE_TOKEN = re.compile(r"<([^<>]*)>")
+
+
+def _tally_key(text: str, fallback: str) -> str:
+    # Keys come from untrusted headers: bound their length.
+    return text[:TALLY_KEY_MAX_CHARS] if text else fallback
+
+
+def _tally_from(data: dict[bytes, Any]) -> tuple[str, str]:
+    """(mailbox, host) of the envelope's first From, lowercased; ("", "") if none."""
+    froms = getattr(data.get(b"ENVELOPE"), "from_", None)
+    if not isinstance(froms, (list, tuple)) or not froms:
+        return "", ""
+    first = next(iter(cast("list[Any]", froms)))
+    mailbox = decode_header_value(getattr(first, "mailbox", None)).strip().lower()
+    host = decode_header_value(getattr(first, "host", None)).strip().lower()
+    return mailbox, host
+
+
+def tally_sender(data: dict[bytes, Any]) -> str:
+    """Lowercased mailbox@host of the envelope's first From, or ``(unknown)``."""
+    mailbox, host = _tally_from(data)
+    spec = f"{mailbox}@{host}" if mailbox and host else mailbox or host
+    return _tally_key(spec, TALLY_UNKNOWN)
+
+
+def tally_domain(data: dict[bytes, Any]) -> str:
+    """The envelope host of the first From (truncated on its own), or ``(unknown)``."""
+    return _tally_key(_tally_from(data)[1], TALLY_UNKNOWN)
+
+
+def tally_list_id(data: dict[bytes, Any]) -> str:
+    """The ``<...>`` token of the List-Id header (unfolded, decoded), or ``(none)``."""
+    raw: object = None
+    for key, value in data.items():
+        if key.upper().startswith(b"BODY[HEADER.FIELDS"):
+            raw = value
+            break
+    if not isinstance(raw, bytes):
+        return TALLY_NO_LIST
+    text = raw.decode("utf-8", errors="replace")
+    match = re.search(r"^list-id:(.*(?:\r?\n[ \t].*)*)", text, re.IGNORECASE | re.MULTILINE)
+    if match is None:
+        return TALLY_NO_LIST
+    value_text = decode_header_value(" ".join(match.group(1).split()))
+    token = _ANGLE_TOKEN.search(value_text)
+    result = (token.group(1) if token else value_text).strip()
+    return _tally_key(result, TALLY_NO_LIST)
+
+
+# ---------------------------------------------------------------------------
 # Full-message parsing (proton_get_message)
 # ---------------------------------------------------------------------------
 

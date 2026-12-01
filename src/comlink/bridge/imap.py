@@ -342,6 +342,38 @@ class ImapConnectionManager:
 
         return await self._call(op)
 
+    async def fetch_tally_data(
+        self,
+        folder: str,
+        criteria: list[Any],
+        *,
+        keys: list[bytes],
+        cap: int,
+        chunk_size: int = 500,
+    ) -> tuple[str, int, list[dict[bytes, Any]]]:
+        """Search one mailbox and fetch *keys* for its newest *cap* matches (proton_tally_messages).
+
+        SELECT (readonly), SEARCH and the chunked FETCH share one locked call. The
+        caller passes only ENVELOPE or a BODY.PEEK header-fields key, so no body is
+        pulled and \\Seen is never set. Returns (clean folder name, total matches,
+        one fetch dict per scanned UID — empty if the UID vanished before the FETCH).
+        """
+
+        def op(client: Any) -> tuple[str, int, list[dict[bytes, Any]]]:
+            entry = self._resolve_sync(client, folder)
+            client.select_folder(entry.raw, readonly=True)
+            uids = sorted(client.search(criteria), reverse=True)
+            total = len(uids)
+            scanned = uids[:cap]
+            rows: list[dict[bytes, Any]] = []
+            for start in range(0, len(scanned), chunk_size):
+                chunk = scanned[start : start + chunk_size]
+                fetched: dict[int, dict[bytes, Any]] = client.fetch(chunk, keys)
+                rows.extend(fetched.get(uid, {}) for uid in chunk)
+            return entry.name, total, rows
+
+        return await self._call(op)
+
     async def fetch_arrivals_after(
         self, folder: str, criteria: list[Any], after: datetime, *, cap: int = 250
     ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:

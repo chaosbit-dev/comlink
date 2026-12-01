@@ -182,7 +182,7 @@ class HealthReport(ComlinkModel):
     # Split address mode only: per-address IMAP health. Removed from the output when a
     # single address is configured, so that output is unchanged.
     accounts: list[AccountHealth] | None = None
-    # When true, only the six read tools are registered; all write/organize/
+    # When true, only the seven read tools are registered; all write/organize/
     # compose tools (including the send gate) are invisible to the client (§7.1
     # registration-time gating, mirrored for read-only mode).
     read_only: bool = False
