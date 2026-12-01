@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable
 from email import message_from_bytes
 from email.message import EmailMessage
@@ -33,6 +34,7 @@ from comlink.server import (
 )
 
 from ..conftest import make_settings
+from .conftest import FakeBridgeState
 
 BRANDON = "brandon@chaosbit.dev"
 KAMINO = "kamino@chaosbit.dev"
@@ -414,14 +416,27 @@ class TestRefusals:
             await env.send(first["message_id"])
         assert not smtp_calls
 
-    async def test_flag_is_not_an_approval(
+
+class TestOutgoingHeaders:
+    async def test_bridge_and_client_headers_are_not_forwarded(
         self, tmp_path: Path, smtp_calls: list[dict[str, Any]]
     ) -> None:
-        # Flags never enter the decision: the draft sits in Drafts, whatever its flags.
         env = Env(tmp_path, FakeMailbox())
         saved = await env.save()
-        with pytest.raises(SendBlocked):
-            await env.send(saved["message_id"])
+
+        def edit(msg: EmailMessage) -> None:
+            msg["X-Pm-Internal-Id"] = "secret-internal"
+            msg["X-Pm-Draft-Id"] = "d1"
+            msg["Received"] = "from internal"
+            msg["Reply-To"] = "reply@example.org"
+
+        env.box.approve(_uid_of(env), edit)
+        await env.send(saved["message_id"])
+        sent = message_from_bytes(smtp_calls[0]["raw"], policy=default_policy)
+        assert b"secret-internal" not in smtp_calls[0]["raw"]
+        assert "X-Pm-Draft-Id" not in sent and "Received" not in sent
+        assert str(sent["Reply-To"]) == "reply@example.org"
+        assert str(sent["Subject"]) == "Hello"
 
 
 class TestMatchChain:
@@ -524,7 +539,7 @@ class TestRateLimitAndFailure:
         with pytest.raises(SendBlocked, match="smtp down"):
             await env.send(saved["message_id"])
         assert env.ledger.records()[0]["state"] == "pending"
-        assert env.limiter.remaining_budget(__import__("time").monotonic(), 1) == 1
+        assert env.limiter.remaining_budget(time.monotonic(), 1) == 1
         assert env.audit() == []
 
         calls: list[Any] = []
@@ -551,6 +566,8 @@ class TestRateLimitAndFailure:
         with pytest.raises(asyncio.CancelledError):
             await env.send(saved["message_id"])
         assert env.ledger.records()[0]["state"] == "sending"
+        # Whether it went out is unknown, so the rate slot stays spent (fail closed).
+        assert env.limiter.remaining_budget(time.monotonic(), 5) == 4
         # A restarted process reads the same ledger and still refuses.
         restarted = DraftLedger(env.ledger.path)
         assert restarted.records()[0]["state"] == "sending"
@@ -613,3 +630,131 @@ class TestClientVisible:
             result = await client.call_tool("proton_list_drafts", {})
         assert not result.is_error
         assert json.loads(getattr(result.content[0], "text", ""))["drafts"] == []
+
+
+class TestThroughTheToolsAndRealManager:
+    """The registered tools over the real ImapConnectionManager and the fake Bridge.
+
+    Folder names matter here (unlike FakeMailbox): the real exact-raw-name lookup of
+    ``Folders/Approved`` is what decides whether a draft counts as approved.
+    """
+
+    @staticmethod
+    def _settings(tmp_path: Path) -> ComlinkSettings:
+        return make_settings(
+            username=BRANDON,
+            allow_send=True,
+            send_allowlist=BRANDON,
+            audit_log=tmp_path / "audit.jsonl",
+        )
+
+    @staticmethod
+    async def _tool(client: Client, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        result = await client.call_tool(name, args)
+        return result.is_error, "".join(getattr(b, "text", "") for b in result.content)
+
+    @staticmethod
+    def _brandon_moves(bridge: FakeBridgeState, uid: int, raw_folder: str) -> None:
+        """What Brandon does in a Proton client, outside any Comlink tool."""
+        raw = bridge.raw_messages.pop(("Drafts", uid))
+        bridge.search_uids["Drafts"].remove(uid)
+        bridge.raw_messages[(raw_folder, uid)] = raw
+        bridge.search_uids.setdefault(raw_folder, []).append(uid)
+
+    async def test_save_approve_send_then_second_send_refused(
+        self,
+        tmp_path: Path,
+        bridge: FakeBridgeState,
+        smtp_calls: list[dict[str, Any]],
+    ) -> None:
+        bridge.stateful_append = True
+        bridge.folders += [((), "Drafts"), ((), "Folders/Approved")]
+        settings = self._settings(tmp_path)
+        async with Client(create_server(settings)) as client:
+            err, text = await self._tool(
+                client,
+                "proton_save_draft",
+                {
+                    "to": [OUTSIDER],
+                    "bcc": ["hidden@example.org"],
+                    "subject": "Hi",
+                    "body_text": "B",
+                },
+            )
+            assert not err, text
+            saved = json.loads(text)
+            assert saved["ledger_id"] and saved["bcc_dropped"] == []
+            # Registered tool wrote the ledger beside the audit log.
+            assert DraftLedger(tmp_path / "drafts.jsonl").find(saved["message_id"]) is not None
+
+            err, text = await self._tool(
+                client, "proton_send_draft", {"message_id": saved["message_id"], "confirm": True}
+            )
+            assert err and "Ask Brandon to approve" in text
+
+            self._brandon_moves(bridge, saved["uid"], "Folders/Approved")
+            err, text = await self._tool(client, "proton_list_drafts", {})
+            assert json.loads(text)["drafts"][0]["state"] == "approved"
+
+            err, text = await self._tool(
+                client, "proton_send_draft", {"message_id": saved["message_id"], "confirm": True}
+            )
+            assert not err, text
+            assert smtp_calls[0]["envelope"] == [OUTSIDER, "hidden@example.org"]
+            assert b"hidden@example.org" not in smtp_calls[0]["raw"]
+
+            err, text = await self._tool(
+                client, "proton_send_draft", {"message_id": saved["message_id"], "confirm": True}
+            )
+            assert err and "already sent" in text
+            assert len(smtp_calls) == 1
+        # Read-only against IMAP: nothing was appended to Sent/Approved or copied.
+        assert [m for m, _r, _f in bridge.appended] == ["Drafts"]
+        assert bridge.copies == [] and bridge.expunges == 0
+        assert len(env_audit(tmp_path)) == 1
+
+    @pytest.mark.parametrize("where", ["Folders/X/Approved", "Labels/Approved", "Folders/approved"])
+    async def test_nested_label_or_wrong_case_approved_is_not_approval(
+        self,
+        tmp_path: Path,
+        bridge: FakeBridgeState,
+        smtp_calls: list[dict[str, Any]],
+        where: str,
+    ) -> None:
+        bridge.stateful_append = True
+        bridge.folders += [((), "Drafts"), ((), where)]
+        async with Client(create_server(self._settings(tmp_path))) as client:
+            _e, text = await self._tool(
+                client, "proton_save_draft", {"to": [OUTSIDER], "body_text": "B"}
+            )
+            saved = json.loads(text)
+            self._brandon_moves(bridge, saved["uid"], where)
+            err, text = await self._tool(
+                client, "proton_send_draft", {"message_id": saved["message_id"], "confirm": True}
+            )
+            assert err and "'Approved' folder" in text
+            _e, text = await self._tool(client, "proton_list_drafts", {})
+            assert json.loads(text)["drafts"][0]["state"] != "approved"
+        assert smtp_calls == []
+
+    async def test_approved_folder_exists_but_message_is_nested(
+        self, tmp_path: Path, bridge: FakeBridgeState, smtp_calls: list[dict[str, Any]]
+    ) -> None:
+        bridge.stateful_append = True
+        bridge.folders += [((), "Drafts"), ((), "Folders/Approved"), ((), "Folders/X/Approved")]
+        async with Client(create_server(self._settings(tmp_path))) as client:
+            _e, text = await self._tool(
+                client, "proton_save_draft", {"to": [OUTSIDER], "body_text": "B"}
+            )
+            saved = json.loads(text)
+            self._brandon_moves(bridge, saved["uid"], "Folders/X/Approved")
+            err, text = await self._tool(
+                client, "proton_send_draft", {"message_id": saved["message_id"], "confirm": True}
+            )
+            assert err and "not in the Approved folder" in text
+        assert smtp_calls == []
+
+
+def env_audit(tmp_path: Path) -> list[dict[str, Any]]:
+    path = tmp_path / "audit.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []

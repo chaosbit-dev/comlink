@@ -124,6 +124,39 @@ class TestCreateRefused:
         assert "reserved" in text
         assert bridge.created_folders == []
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Approved/Sub",
+            "approved/x",
+            " Approved /Sub/Deeper",
+            "Sub/Approved/Deeper",
+            "Folders/Approved/Sub",
+        ],
+    )
+    async def test_approved_as_an_intermediate_segment_is_refused(
+        self, bridge: FakeBridgeState, name: str
+    ) -> None:
+        # The server creates every missing superior, so 'Approved/Sub' would create
+        # the trusted top-level folder itself.
+        is_error, text = await _call(
+            make_settings(), "proton_create_folder", {"name": name, "kind": "folder"}
+        )
+        assert is_error and "reserved" in text
+        assert bridge.created_folders == []
+
+    @pytest.mark.parametrize("parent", ["Approved", "approved", "Folders/Approved", " Approved "])
+    async def test_parent_resolving_to_approved_is_refused(
+        self, with_approved: FakeBridgeState, parent: str
+    ) -> None:
+        is_error, text = await _call(
+            make_settings(),
+            "proton_create_folder",
+            {"name": "Sub", "kind": "folder", "parent": parent},
+        )
+        assert is_error and "reserved" in text
+        assert with_approved.created_folders == []
+
     async def test_other_names_still_create(self, bridge: FakeBridgeState) -> None:
         is_error, _text = await _call(
             make_settings(), "proton_create_folder", {"name": "Approvals", "kind": "folder"}

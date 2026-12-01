@@ -85,6 +85,17 @@ def is_approved_name(name: str) -> bool:
     return bool(segments) and segments[-1].casefold() == APPROVED.casefold()
 
 
+def has_approved_segment(name: str) -> bool:
+    """Whether ANY path segment of *name* is ``Approved`` (same normalisation as above).
+
+    For creation: the server creates every missing superior of a hierarchical name
+    (``Approved/Sub`` makes ``Folders/Approved`` too), so only the last segment is not
+    enough there.
+    """
+    segments = [seg.strip().casefold() for seg in unicodedata.normalize("NFKC", name).split("/")]
+    return APPROVED.casefold() in segments
+
+
 def _uidvalidity(select_info: Any) -> int:
     """Read UIDVALIDITY from an imapclient ``select_folder`` response (§3.5)."""
     value = select_info.get(b"UIDVALIDITY") if isinstance(select_info, dict) else None
@@ -723,7 +734,7 @@ class ImapConnectionManager:
         cannot be nested. Folder nesting under *parent* uses the server's LIST
         delimiter captured per entry.
         """
-        if is_approved_name(name):
+        if has_approved_segment(name) or (parent is not None and has_approved_segment(parent)):
             raise InvalidTarget.approved_create(name)
 
         def op(client: Any) -> tuple[str, str | None]:
@@ -731,6 +742,10 @@ class ImapConnectionManager:
             parent_clean: str | None = None
             if parent is not None:
                 parent_entry = self._resolve_in(entries, parent)
+                if has_approved_segment(parent_entry.name) or parent_entry.raw.startswith(
+                    APPROVED_RAW
+                ):
+                    raise InvalidTarget.approved_create(name)
                 if parent_entry.kind != "folder":
                     raise InvalidTarget(
                         f"'{parent_entry.name}' is a {parent_entry.kind}, not a folder — "

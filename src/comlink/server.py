@@ -1200,6 +1200,12 @@ async def send_message_impl(
 
 MAX_DRAFT_SCAN = 100
 
+# Top-level headers of an approved draft that go out (plus every Content-*); From, Date
+# and Message-ID are set fresh, and Bcc travels only in the envelope.
+_SENT_HEADERS = frozenset(
+    {"to", "cc", "subject", "in-reply-to", "references", "reply-to", "mime-version"}
+)
+
 
 async def _folder_messages(
     imap: ImapConnectionManager, where: Literal["drafts", "approved"], *, full: bool
@@ -1326,8 +1332,11 @@ async def send_draft_impl(
     if not envelope:
         raise SendBlocked.draft_no_recipients(message_id, record.get("bcc_persisted") is False)
     outgoing = copy.deepcopy(found.message)
-    for header in ("Bcc", "Message-ID", "Date", "From"):
-        del outgoing[header]
+    # Keep only headers that describe the message; anything Bridge or the Proton client
+    # added to the stored draft (internal ids, X-Pm-*) is not forwarded to recipients.
+    for header in {key.lower() for key in outgoing}:
+        if header not in _SENT_HEADERS and not header.startswith("content-"):
+            del outgoing[header]
     outgoing["From"] = sender
     outgoing["Date"] = email.utils.formatdate(localtime=True)
     outgoing["Message-ID"] = email.utils.make_msgid(domain=_sender_domain(sender))
@@ -1359,8 +1368,7 @@ async def send_draft_impl(
         raise
     except BaseException:
         # Cancelled mid-send: whether it went out is unknown, so the draft stays
-        # 'sending' and is never sent again. The rate slot is still returned.
-        rate_limiter.release(now)
+        # 'sending' and is never sent again, and the rate slot stays spent (fail closed).
         raise
     try:
         ledger.transition(

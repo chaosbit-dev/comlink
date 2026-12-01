@@ -108,7 +108,7 @@ logged. Mirrors `src/comlink/config.py`.
 | `COMLINK_TLS_MODE` | `verify` | `verify` or `no-verify`. `no-verify` is refused for non-localhost hosts. |
 | `COMLINK_TLS_CERT_PATH` | _unset_ | Pinned Bridge certificate for `verify` mode. |
 | `COMLINK_READ_ONLY` | `false` | When `true`, only the eight read tools are registered (`proton_health_check`, `proton_list_folders`, `proton_list_messages`, `proton_search_messages`, `proton_get_message`, `proton_wait_for_message`, `proton_tally_messages`, `proton_list_drafts`). Every write/organize/compose tool — including `proton_send_message` and `proton_send_draft` — is **not registered** and invisible to the client. Overrides `COMLINK_ALLOW_SEND`. |
-| `COMLINK_ALLOW_SEND` | `false` | Master send gate. When `false`, `proton_send_message` is **not registered** — the tool is invisible to the client, not just refusing. |
+| `COMLINK_ALLOW_SEND` | `false` | Master send gate. When `false`, `proton_send_message` and `proton_send_draft` are **not registered** — invisible to the client, not just refusing. |
 | `COMLINK_SEND_ALLOWLIST` | `""` | Comma-separated recipients. Exact address (`alice@chaosbit.dev`) or `*@domain` wildcard (`*@chaosbit.dev`). **Empty + send enabled = any recipient** (logged loudly at startup). |
 | `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window send rate limit. |
 | `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every send and delete. |
