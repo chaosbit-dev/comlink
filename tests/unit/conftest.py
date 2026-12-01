@@ -81,6 +81,9 @@ class FakeBridgeState:
     # Every FETCH's keys and UID count, in order.
     fetches: list[list[bytes]] = field(default_factory=list)
     fetch_uid_counts: list[int] = field(default_factory=list)
+    # (raw mailbox, uid) → ENVELOPE / raw List-Id header block the server reports.
+    envelopes: dict[tuple[str, int], Any] = field(default_factory=dict)
+    list_id_headers: dict[tuple[str, int], bytes] = field(default_factory=dict)
 
 
 class FakeIMAPClient:
@@ -147,6 +150,14 @@ class FakeIMAPClient:
                 raw = self.state.raw_messages.get((self.selected, uid))
                 if raw is not None:
                     result[uid] = {b"BODY[]": raw, b"FLAGS": (b"\\Seen",)}
+            elif b"ENVELOPE" in keys:
+                envelope = self.state.envelopes.get((self.selected, uid))
+                if envelope is not None:
+                    result[uid] = {b"ENVELOPE": envelope}
+            elif b"BODY.PEEK[HEADER.FIELDS (LIST-ID)]" in keys:
+                header = self.state.list_id_headers.get((self.selected, uid))
+                if header is not None:
+                    result[uid] = {b"BODY[HEADER.FIELDS (LIST-ID)]": header}
             else:
                 result[uid] = {b"FLAGS": (), b"RFC822.SIZE": 100 + uid}
                 arrived = self.state.internaldates.get((self.selected, uid))

@@ -6,6 +6,7 @@ import functools
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -26,6 +27,9 @@ from comlink.bridge.parsing import (
     detail_from_message,
     reply_headers_from,
     summary_from_fetch,
+    tally_domain,
+    tally_list_id,
+    tally_sender,
 )
 from comlink.bridge.smtp import verify_smtp_connectivity
 from comlink.config import ComlinkSettings, load_settings
@@ -61,6 +65,8 @@ DEFAULT_LIMIT = 25
 MAX_LIMIT = 100
 DEFAULT_MAX_BODY_CHARS = 5000
 MAX_SEARCH_RESULTS = 250
+MAX_TALLY_MESSAGES = 5000
+MAX_TALLY_TOP = 200
 MAX_BATCH_UIDS = 50
 
 # mcp 2.x renamed these fields from camelCase to snake_case (readOnlyHint ->
@@ -259,6 +265,148 @@ async def list_messages_impl(
         "has_more": offset + len(messages) < total,
         "messages": messages,
     }
+
+
+_TALLY_KEYS: dict[str, Callable[[dict[bytes, Any]], str]] = {
+    "sender": tally_sender,
+    "domain": tally_domain,
+    "list_id": tally_list_id,
+}
+_TALLY_FETCH: dict[str, list[bytes]] = {
+    "sender": [b"ENVELOPE"],
+    "domain": [b"ENVELOPE"],
+    "list_id": [b"BODY.PEEK[HEADER.FIELDS (LIST-ID)]"],
+}
+
+
+def _check_group_by(group_by: str) -> None:
+    if group_by not in _TALLY_KEYS:
+        raise ComlinkError(
+            f"Invalid 'group_by' value {group_by!r}: expected one of "
+            f"{', '.join(repr(name) for name in _TALLY_KEYS)}."
+        )
+
+
+async def _tally_counts(
+    imap: ImapConnectionManager,
+    *,
+    folder: str,
+    unread_only: bool,
+    since: str | None,
+    before: str | None,
+    group_by: str,
+) -> tuple[str, int, int, Counter[str]]:
+    """(clean folder name, total matched, scanned, counts by key) for one address."""
+    criteria = build_search_criteria(unread_only=unread_only, since=since, before=before)
+    clean_name, total, rows = await imap.fetch_tally_data(
+        folder, criteria, keys=_TALLY_FETCH[group_by], cap=MAX_TALLY_MESSAGES
+    )
+    key_of = _TALLY_KEYS[group_by]
+    return clean_name, total, len(rows), Counter(key_of(row) for row in rows)
+
+
+def _tally_result(
+    *,
+    folder: str,
+    group_by: str,
+    top: int,
+    total: int,
+    scanned: int,
+    capped: bool,
+    counts: Counter[str],
+) -> dict[str, Any]:
+    top = max(1, min(top, MAX_TALLY_TOP))
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    shown = ranked[:top]
+    return {
+        # §7.2: sender addresses and List-Id values are untrusted header text.
+        "untrusted_content": UNTRUSTED_SUMMARY_BANNER,
+        "folder": folder,
+        "group_by": group_by,
+        "total_matched": total,
+        "scanned": scanned,
+        "capped": capped,
+        "tally_cap": MAX_TALLY_MESSAGES,
+        "other_count": sum(count for _key, count in ranked[top:]),
+        "groups": [{"key": key, "count": count} for key, count in shown],
+    }
+
+
+async def tally_messages_impl(
+    imap: ImapConnectionManager,
+    *,
+    folder: str = "INBOX",
+    unread_only: bool = False,
+    since: str | None = None,
+    before: str | None = None,
+    group_by: str = "sender",
+    top: int = 50,
+) -> dict[str, Any]:
+    _check_group_by(group_by)
+    clean_name, total, scanned, counts = await _tally_counts(
+        imap,
+        folder=folder,
+        unread_only=unread_only,
+        since=since,
+        before=before,
+        group_by=group_by,
+    )
+    return _tally_result(
+        folder=clean_name,
+        group_by=group_by,
+        top=top,
+        total=total,
+        scanned=scanned,
+        capped=total > MAX_TALLY_MESSAGES,
+        counts=counts,
+    )
+
+
+async def tally_messages_fanout_impl(
+    settings: ComlinkSettings,
+    pool: AccountPool,
+    *,
+    folder: str = "INBOX",
+    unread_only: bool = False,
+    since: str | None = None,
+    before: str | None = None,
+    group_by: str = "sender",
+    top: int = 50,
+) -> dict[str, Any]:
+    """tally_messages across every address: full counts are summed, then top is applied."""
+    _check_group_by(group_by)
+
+    async def op(imap: ImapConnectionManager) -> Any:
+        return await _tally_counts(
+            imap,
+            folder=folder,
+            unread_only=unread_only,
+            since=since,
+            before=before,
+            group_by=group_by,
+        )
+
+    results, errors = await _fan_out(settings, pool, op)
+    merged: Counter[str] = Counter()
+    total = scanned = 0
+    capped = False
+    for _name, address_total, address_scanned, counts in results.values():
+        total += address_total
+        scanned += address_scanned
+        capped = capped or address_total > MAX_TALLY_MESSAGES
+        merged.update(counts)
+    result = _tally_result(
+        folder=folder,
+        group_by=group_by,
+        top=top,
+        total=total,
+        scanned=scanned,
+        capped=capped,
+        counts=merged,
+    )
+    result["addresses"] = pool.addresses
+    result["errors"] = errors
+    return result
 
 
 def _search_criteria(
@@ -1269,10 +1417,57 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             )
         )
 
+    @tool(annotations=_READ_ONLY)
+    async def proton_tally_messages(
+        address: str | None = None,
+        folder: str = "INBOX",
+        since: str | None = None,
+        before: str | None = None,
+        unread_only: bool = False,
+        group_by: Literal["sender", "domain", "list_id"] = "sender",
+        top: int = 50,
+    ) -> str:
+        """Count a folder's messages by sender, domain or list-id in one call, no bodies.
+
+        `since`/`before` are ISO dates. `group_by` is sender (mailbox@host,
+        lowercased), domain, or list_id (the List-Id header). Returns the `top`
+        groups (default 50, max 200) by count, plus `other_count` for the rest.
+        Scans at most the newest 5000 matches (`capped` says so). With several
+        addresses configured, omit `address` to sum across all of them.
+        """
+        if pool.multi and not (address and address.strip()):
+            return _dump(
+                await tally_messages_fanout_impl(
+                    settings,
+                    pool,
+                    folder=folder,
+                    unread_only=unread_only,
+                    since=since,
+                    before=before,
+                    group_by=group_by,
+                    top=top,
+                )
+            )
+        return _dump(
+            await on_account(
+                pool,
+                address,
+                lambda manager: tally_messages_impl(
+                    manager,
+                    folder=folder,
+                    unread_only=unread_only,
+                    since=since,
+                    before=before,
+                    group_by=group_by,
+                    top=top,
+                ),
+            )
+        )
+
     # Read-only mode (§7.1 registration-time gating, mirrored): when
     # COMLINK_READ_ONLY=true, NONE of the write/organize/compose tools are
     # registered, so the entire mutating surface is invisible to the client —
-    # not registered-then-refusing. Only the six read tools above remain.
+    # not registered-then-refusing. Only the seven read tools above remain.
     if not settings.read_only:
 
         @tool()
