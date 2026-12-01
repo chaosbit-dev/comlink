@@ -605,9 +605,7 @@ class ImapConnectionManager:
 
         return await self._call(op)
 
-    async def move_to_trash(
-        self, folder: str, uids: list[int], *, uidvalidity: int
-    ) -> BatchResult:
+    async def move_to_trash(self, folder: str, uids: list[int], *, uidvalidity: int) -> BatchResult:
         """Delete = move to Trash (§7.3). Refuses to delete from Trash or Spam."""
 
         def op(client: Any) -> BatchResult:

@@ -33,7 +33,7 @@ class _ConfigurableReadManager:
         *,
         summary_page: list[tuple[int, dict[bytes, Any]]] | None = None,
         total: int = 0,
-        search_hits: list[tuple[str, int, dict[bytes, Any]]] | None = None,
+        search_hits: list[tuple[str, int, dict[bytes, Any], int]] | None = None,
         raw: bytes = b"From: a@b.c\r\n\r\nbody",
         selects: list[tuple[str, bool]] | None = None,
     ) -> None:
@@ -45,16 +45,16 @@ class _ConfigurableReadManager:
 
     async def fetch_summary_page(
         self, folder: str, criteria: list[Any], *, limit: int, offset: int
-    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
-        return folder, self._total, self._summary_page
+    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]], int]:
+        return folder, self._total, self._summary_page, 1
 
     async def search_mailboxes(
         self, criteria: list[Any], *, folder: str | None, cap: int
-    ) -> list[tuple[str, int, dict[bytes, Any]]]:
+    ) -> list[tuple[str, int, dict[bytes, Any], int]]:
         return self._search_hits
 
-    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any]:
-        return folder, self._raw, ()
+    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any, int]:
+        return folder, self._raw, (), 1
 
 
 class TestBannerSurvivesEmptyAndPagination:
@@ -81,7 +81,10 @@ class TestBannerSurvivesEmptyAndPagination:
         assert payload["untrusted_content"] == UNTRUSTED_SUMMARY_BANNER
 
     async def test_search_offset_past_end_still_carries_banner(self) -> None:
-        hits: list[tuple[str, int, dict[bytes, Any]]] = [("INBOX", 1, {}), ("INBOX", 2, {})]
+        hits: list[tuple[str, int, dict[bytes, Any], int]] = [
+            ("INBOX", 1, {}, 1),
+            ("INBOX", 2, {}, 1),
+        ]
         mgr = _ConfigurableReadManager(search_hits=hits)
         payload = await search_messages_impl(mgr, query="x", offset=500)  # type: ignore[arg-type]
         assert payload["messages"] == []

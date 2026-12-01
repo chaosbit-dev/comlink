@@ -32,15 +32,19 @@ class FakeManager:
         self.create_calls: list[tuple[str, str, str | None]] = []
         self.trash_raises: Exception | None = None
 
-    async def move_messages(self, source: str, dest: str, uids: list[int]) -> BatchResult:
+    async def move_messages(
+        self, source: str, dest: str, uids: list[int], *, uidvalidity: int
+    ) -> BatchResult:
         self.move_calls.append((source, dest, uids))
         return BatchResult(folder=source, succeeded=list(uids))
 
-    async def mark_messages(self, folder: str, uids: list[int], mark: str) -> BatchResult:
+    async def mark_messages(
+        self, folder: str, uids: list[int], mark: str, *, uidvalidity: int
+    ) -> BatchResult:
         self.mark_calls.append((folder, uids, mark))
         return BatchResult(folder=folder, succeeded=list(uids))
 
-    async def move_to_trash(self, folder: str, uids: list[int]) -> BatchResult:
+    async def move_to_trash(self, folder: str, uids: list[int], *, uidvalidity: int) -> BatchResult:
         if self.trash_raises is not None:
             raise self.trash_raises
         self.trash_calls.append((folder, uids))

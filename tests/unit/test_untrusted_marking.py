@@ -36,16 +36,16 @@ class _FakeReadManager:
 
     async def fetch_summary_page(
         self, folder: str, criteria: list[Any], *, limit: int, offset: int
-    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]]]:
-        return folder, 1, [(1, {})]
+    ) -> tuple[str, int, list[tuple[int, dict[bytes, Any]]], int]:
+        return folder, 1, [(1, {})], 1
 
     async def search_mailboxes(
         self, criteria: list[Any], *, folder: str | None, cap: int
-    ) -> list[tuple[str, int, dict[bytes, Any]]]:
-        return [("INBOX", 1, {})]
+    ) -> list[tuple[str, int, dict[bytes, Any], int]]:
+        return [("INBOX", 1, {}, 1)]
 
-    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any]:
-        return folder, _RAW_MESSAGE, ()
+    async def fetch_raw_message(self, folder: str, uid: int) -> tuple[str, bytes, Any, int]:
+        return folder, _RAW_MESSAGE, (), 1
 
 
 class TestUntrustedBannerEverywhere:

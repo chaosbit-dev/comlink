@@ -245,9 +245,7 @@ async def list_messages_impl(
         folder, criteria, limit=limit, offset=offset
     )
     messages = [
-        summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity).model_dump(
-            by_alias=True
-        )
+        summary_from_fetch(uid, clean_name, data, uidvalidity=uidvalidity).model_dump(by_alias=True)
         for uid, data in page
     ]
     return {

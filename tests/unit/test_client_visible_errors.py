@@ -59,7 +59,7 @@ class TestClientVisibleErrors:
         text = await _call(
             make_settings(),
             "proton_mark_messages",
-            {"uids": uids, "folder": "INBOX", "mark": "read"},
+            {"uids": uids, "folder": "INBOX", "mark": "read", "uidvalidity": 1},
         )
         assert "Too many UIDs" in text
         assert "Split the request" in text
