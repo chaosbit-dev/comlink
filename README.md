@@ -107,8 +107,8 @@ logged. Mirrors `src/comlink/config.py`.
 | `COMLINK_PASSWORD_COMMAND` | _unset_ | Shell command whose stdout is the app password, e.g. `security find-generic-password -s proton-bridge -w` (Keychain) or `bw get password proton-bridge` (Vaultwarden). **Wins over `COMLINK_PASSWORD` if both are set.** |
 | `COMLINK_TLS_MODE` | `verify` | `verify` or `no-verify`. `no-verify` is refused for non-localhost hosts. |
 | `COMLINK_TLS_CERT_PATH` | _unset_ | Pinned Bridge certificate for `verify` mode. |
-| `COMLINK_READ_ONLY` | `false` | When `true`, only the seven read tools are registered (`proton_health_check`, `proton_list_folders`, `proton_list_messages`, `proton_search_messages`, `proton_get_message`, `proton_wait_for_message`, `proton_tally_messages`). Every write/organize/compose tool — including `proton_send_message` — is **not registered** and invisible to the client. Overrides `COMLINK_ALLOW_SEND`. |
-| `COMLINK_ALLOW_SEND` | `false` | Master send gate. When `false`, `proton_send_message` is **not registered** — the tool is invisible to the client, not just refusing. |
+| `COMLINK_READ_ONLY` | `false` | When `true`, only the eight read tools are registered (`proton_health_check`, `proton_list_folders`, `proton_list_messages`, `proton_search_messages`, `proton_get_message`, `proton_wait_for_message`, `proton_tally_messages`, `proton_list_drafts`). Every write/organize/compose tool — including `proton_send_message` and `proton_send_draft` — is **not registered** and invisible to the client. Overrides `COMLINK_ALLOW_SEND`. |
+| `COMLINK_ALLOW_SEND` | `false` | Master send gate. When `false`, `proton_send_message` and `proton_send_draft` are **not registered** — invisible to the client, not just refusing. |
 | `COMLINK_SEND_ALLOWLIST` | `""` | Comma-separated recipients. Exact address (`alice@chaosbit.dev`) or `*@domain` wildcard (`*@chaosbit.dev`). **Empty + send enabled = any recipient** (logged loudly at startup). |
 | `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window send rate limit. |
 | `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every send and delete. |
@@ -199,6 +199,15 @@ structural layers**:
 3. **Confirm + rate limit.** The call must assert `confirm: true` (schema-required), and sends are
    capped at `COMLINK_SEND_MAX_PER_HOUR` (default 5) on a sliding window. Every send is written to
    the audit log.
+
+**Sending to anyone, with approval (draft-then-approve).** With send enabled, a draft saved by
+`proton_save_draft` (to any recipient) can be sent by `proton_send_draft` — but only after Brandon
+approves it by moving it into a top-level folder named exactly `Approved` in a Proton client
+(create that folder in each sending address's account first). Comlink refuses to move into, or
+create, a folder called `Approved`, so Claude cannot approve its own draft. The allowlist is
+replaced by that approval; the rate limit and audit still apply. `proton_list_drafts` shows each
+draft's state (`pending`, `approved`, `sending`, `sent`, `missing`); Bridge shows an approval about
+a minute after the move. Drafts are recorded in `drafts.jsonl`, beside the audit log.
 
 To enable send, set `COMLINK_ALLOW_SEND=true` **and** a non-empty `COMLINK_SEND_ALLOWLIST`:
 

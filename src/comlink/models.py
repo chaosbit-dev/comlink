@@ -120,12 +120,12 @@ class FolderCreated(ComlinkModel):
 class DraftCreated(ComlinkModel):
     """Result of proton_save_draft (§6 Compose).
 
-    ``bcc_dropped`` surfaces a deliberate data-loss semantic: a draft has no SMTP
-    envelope, and build_message never serializes a Bcc header (so Bcc can't leak to
-    To/Cc recipients — §6, Bcc-never-in-header). A draft saved with a Bcc-only
-    recipient therefore cannot carry that recipient anywhere, so it is dropped rather
-    than silently swallowed. This field lists ONLY the genuinely-dropped Bcc
-    addresses: a Bcc address that is also a To or Cc recipient is still delivered via
+    A saved draft carries a Bcc header so Brandon sees every recipient when he
+    approves it (§6, §7). ``bcc_dropped`` surfaces the data-loss case: if Bridge does
+    not keep that header (or it could not be read back), a Bcc-only recipient has
+    nowhere to live on the draft, so it is reported rather than silently swallowed.
+    This field lists ONLY the genuinely-dropped Bcc addresses: a Bcc address that is also
+    a To or Cc recipient is still delivered via
     its visible header and is excluded from the list (case-insensitive match,
     de-duplicated within Bcc, original order preserved). The list is empty when no
     Bcc recipient is lost. The caller can warn the user or re-send via
@@ -138,6 +138,10 @@ class DraftCreated(ComlinkModel):
     subject: str = ""
     message_id: str
     bcc_dropped: list[str] = Field(default_factory=list)
+    # Draft ledger id (what proton_list_drafts / proton_send_draft key on); None when
+    # the ledger could not be written, in which case ``warning`` says so.
+    ledger_id: str | None = None
+    warning: str | None = None
 
 
 class SendResult(ComlinkModel):

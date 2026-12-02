@@ -492,6 +492,7 @@ def build_message(
     body_text: str,
     in_reply_to: str | None = None,
     references: str | None = None,
+    bcc_header: bool = False,
 ) -> EmailMessage:
     """Build a single-part text/plain RFC 5322 message.
 
@@ -499,6 +500,9 @@ def build_message(
     them automatically). The ``bcc`` recipients are deliberately NOT serialized
     into a header — Bcc is carried only in the Python-side envelope list at send
     time (see the caller in server.py / bridge.smtp) so recipients never see it.
+    The one exception is ``bcc_header=True``, used only for a saved draft: Brandon
+    reviews it in a Proton client before approving, so he must see every recipient.
+    A draft is never delivered as-is (send_draft strips Bcc into the envelope).
     """
     msg = EmailMessage(policy=email.policy.default)
     msg["From"] = from_addr
@@ -506,6 +510,8 @@ def build_message(
         msg["To"] = ", ".join(to)
     if cc:
         msg["Cc"] = ", ".join(cc)
+    if bcc_header and bcc:
+        msg["Bcc"] = ", ".join(bcc)
     msg["Subject"] = subject
     msg["Date"] = email.utils.formatdate(localtime=True)
     msg["Message-ID"] = email.utils.make_msgid(domain=_sender_domain(from_addr))

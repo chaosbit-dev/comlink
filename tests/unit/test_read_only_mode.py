@@ -1,6 +1,6 @@
 """Read-only mode tool-surface gating (Epic 5, T5).
 
-COMLINK_READ_ONLY=true must register ONLY the seven read tools; every
+COMLINK_READ_ONLY=true must register ONLY the eight read tools; every
 write/organize/compose tool (and the send gate) must be invisible to the
 client — registration-time, mirroring the send gate's invisibility property
 (tests/unit/test_gate_invisibility.py). proton_health_check must surface the
@@ -25,6 +25,7 @@ READ_TOOLS = {
     "proton_get_message",
     "proton_wait_for_message",
     "proton_tally_messages",
+    "proton_list_drafts",
 }
 
 WRITE_TOOLS = {
@@ -36,6 +37,7 @@ WRITE_TOOLS = {
 }
 
 SEND_TOOL = "proton_send_message"
+SEND_TOOLS = {SEND_TOOL, "proton_send_draft"}
 
 
 async def _tool_names(**overrides: object) -> set[str]:
@@ -48,7 +50,7 @@ class TestReadOnlyRegistration:
         # (read_only=False, allow_send=False): reads + organize + draft, NO send.
         names = await _tool_names(read_only=False, allow_send=False)
         assert names == READ_TOOLS | WRITE_TOOLS
-        assert SEND_TOOL not in names
+        assert names.isdisjoint(SEND_TOOLS)
 
     @pytest.mark.parametrize(
         "overrides",
@@ -60,10 +62,10 @@ class TestReadOnlyRegistration:
             {"read_only": True, "transport": "streamable-http"},
         ],
     )
-    async def test_read_only_registers_exactly_the_seven_read_tools(
+    async def test_read_only_registers_exactly_the_eight_read_tools(
         self, overrides: dict[str, object]
     ) -> None:
-        # (read_only=True, *): ONLY the seven read tools, nothing else — not even
+        # (read_only=True, *): ONLY the eight read tools, nothing else — not even
         # the send tool when allow_send is also true (doubly gated).
         names = await _tool_names(**overrides)
         assert names == READ_TOOLS
@@ -71,13 +73,15 @@ class TestReadOnlyRegistration:
     async def test_read_only_hides_every_write_and_send_tool(self) -> None:
         names = await _tool_names(read_only=True, allow_send=True, send_allowlist="*@chaosbit.dev")
         assert names.isdisjoint(WRITE_TOOLS)
-        assert SEND_TOOL not in names
+        assert names.isdisjoint(SEND_TOOLS)
+        # The read-only ledger view stays visible; only the send path is hidden.
+        assert "proton_list_drafts" in names
 
     async def test_send_present_when_writable_and_gate_on(self) -> None:
         # (read_only=False, allow_send=True): send present.
         names = await _tool_names(read_only=False, allow_send=True, send_allowlist="*@chaosbit.dev")
-        assert SEND_TOOL in names
-        assert names == READ_TOOLS | WRITE_TOOLS | {SEND_TOOL}
+        assert names >= SEND_TOOLS
+        assert names == READ_TOOLS | WRITE_TOOLS | SEND_TOOLS
 
     async def test_read_only_overrides_send_gate(self) -> None:
         # Flipping allow_send must not surface any tool while read_only is on.

@@ -84,6 +84,9 @@ class FakeBridgeState:
     # (raw mailbox, uid) → ENVELOPE / raw List-Id header block the server reports.
     envelopes: dict[tuple[str, int], Any] = field(default_factory=dict)
     list_id_headers: dict[tuple[str, int], bytes] = field(default_factory=dict)
+    # When true, APPEND stores the message so it can be searched (by Message-ID), read
+    # back and moved like a real mailbox would allow (draft-then-approve tests).
+    stateful_append: bool = False
 
 
 class FakeIMAPClient:
@@ -131,6 +134,14 @@ class FakeIMAPClient:
 
     def append(self, mailbox: str, raw_bytes: bytes, flags: list[bytes] | None = None) -> str:
         self.state.appended.append((mailbox, raw_bytes, list(flags or [])))
+        if self.state.stateful_append:
+            from email import message_from_bytes
+
+            uid = 1000 + len(self.state.appended)
+            self.state.raw_messages[(mailbox, uid)] = raw_bytes
+            self.state.search_uids.setdefault(mailbox, []).append(uid)
+            message_id = str(message_from_bytes(raw_bytes)["Message-ID"])
+            self.state.message_id_uids.setdefault(message_id, []).append(uid)
         return "OK"
 
     def fetch(self, uids: list[int], keys: list[bytes]) -> dict[int, dict[bytes, Any]]:
@@ -150,6 +161,11 @@ class FakeIMAPClient:
                 raw = self.state.raw_messages.get((self.selected, uid))
                 if raw is not None:
                     result[uid] = {b"BODY[]": raw, b"FLAGS": (b"\\Seen",)}
+            elif b"BODY.PEEK[HEADER]" in keys:
+                raw = self.state.raw_messages.get((self.selected, uid))
+                if raw is not None:
+                    head = raw.split(b"\r\n\r\n", 1)[0].split(b"\n\n", 1)[0]
+                    result[uid] = {b"BODY[HEADER]": head + b"\r\n\r\n"}
             elif b"ENVELOPE" in keys:
                 envelope = self.state.envelopes.get((self.selected, uid))
                 if envelope is not None:

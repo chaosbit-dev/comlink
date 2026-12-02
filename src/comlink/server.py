@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import email.utils
 import functools
 import json
 import logging
@@ -17,12 +19,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 from comlink.accounts import AccountPool
+from comlink.audit_context import current_principal
 from comlink.bridge import smtp
 from comlink.bridge.imap import ImapConnectionManager, MarkAction, build_search_criteria
 from comlink.bridge.parsing import (
     UNTRUSTED_CONTENT_MARKER,
     UNTRUSTED_MESSAGE_BANNER,
     UNTRUSTED_SUMMARY_BANNER,
+    _sender_domain,
     build_message,
     detail_from_message,
     reply_headers_from,
@@ -32,7 +36,22 @@ from comlink.bridge.parsing import (
     tally_sender,
 )
 from comlink.bridge.smtp import verify_smtp_connectivity
-from comlink.config import ComlinkSettings, load_settings
+from comlink.config import ComlinkSettings, load_settings, normalize_address
+from comlink.drafts import (
+    PENDING,
+    SENDING,
+    SENT,
+    DraftLedger,
+    FolderMessage,
+    content_fingerprint,
+    folder_message,
+    ledger_timestamp,
+    match_record,
+    message_recipients,
+    new_ledger_id,
+    parse_raw,
+    recipients_differ,
+)
 from comlink.errors import ComlinkError, SendBlocked, redacted_message
 from comlink.guardrails import (
     RateLimiter,
@@ -928,9 +947,10 @@ async def _build_outgoing(
     body_text: str,
     in_reply_to_uid: int | None,
     in_reply_to_folder: str | None,
+    bcc_header: bool = False,
 ) -> Any:
     """Build the RFC 5322 message, deriving reply headers from the parent if a
-    reply was requested (fetched via the read path)."""
+    reply was requested (fetched via the read path). ``bcc_header`` is for drafts only."""
     in_reply_to: str | None = None
     references: str | None = None
     if in_reply_to_uid is not None and in_reply_to_folder is not None:
@@ -951,6 +971,7 @@ async def _build_outgoing(
         body_text=body_text,
         in_reply_to=in_reply_to,
         references=references,
+        bcc_header=bcc_header,
     )
 
 
@@ -996,8 +1017,13 @@ async def save_draft_impl(
     body_text: str = "",
     in_reply_to_uid: int | None = None,
     in_reply_to_folder: str | None = None,
+    ledger: DraftLedger | None = None,
 ) -> dict[str, Any]:
-    """Build an RFC 5322 message and APPEND it to the From address's Drafts."""
+    """Build an RFC 5322 message, APPEND it to the From address's Drafts and record it.
+
+    The draft carries a Bcc header so Brandon sees every recipient when he approves it
+    (§7); the ledger entry is what lets proton_send_draft recognise it later.
+    """
     sender, imap, parent_imap = _sender(
         settings, imap, pool, from_address, in_reply_to_address, in_reply_to_uid
     )
@@ -1014,19 +1040,75 @@ async def save_draft_impl(
         body_text=body_text,
         in_reply_to_uid=in_reply_to_uid,
         in_reply_to_folder=in_reply_to_folder,
+        bcc_header=True,
     )
     message_id = str(message["Message-ID"])
     uid = await imap.append_draft(message.as_bytes(), message_id)
+    bridge_id, bcc_kept = await _read_back_draft(imap, uid, expect_bcc=bool(bcc))
+    ledger_id: str | None = None
+    warning: str | None = None
+    if ledger is not None:
+        ledger_id = new_ledger_id()
+        record: dict[str, Any] = {
+            "ledger_id": ledger_id,
+            "message_id": message_id,
+            "bridge_message_id": bridge_id,
+            "bridge_uid": uid,
+            "from_address": sender,
+            "principal": current_principal(),
+            "session_id": None,
+            "created": ledger_timestamp(),
+            "to": to,
+            "cc": cc,
+            "bcc": bcc,
+            "subject": str(message["Subject"]),
+            "fingerprint": content_fingerprint(
+                sender, [*to, *cc, *bcc], str(message["Subject"]), body_text
+            ),
+            "bcc_persisted": bcc_kept,
+            "state": PENDING,
+        }
+        try:
+            ledger.add(record)
+        except OSError as exc:
+            logger.warning("Failed to record draft in ledger %s: %s", ledger.path, exc)
+            ledger_id = None
+            warning = (
+                "The draft was saved but could not be recorded in the draft ledger, so "
+                "proton_send_draft will not send it. Save it again once the audit volume "
+                "is writable."
+            )
     return DraftCreated(
         uid=uid,
         subject=str(message["Subject"]),
         message_id=message_id,
-        # Drafts have no SMTP envelope and Bcc is never serialized into a header
-        # (§6, Bcc-never-in-header), so any Bcc-only recipient on a draft is dropped
+        # Bcc rides in the draft's header so Brandon sees it. Only when Bridge kept it
+        # (read back after APPEND) is a Bcc-only recipient safe; otherwise it is dropped
         # — surface it rather than silently losing it. A Bcc that is also a To/Cc
         # recipient is still delivered via its visible header, so it is NOT reported.
-        bcc_dropped=_bcc_truly_dropped(to, cc, bcc),
+        bcc_dropped=[] if bcc_kept else _bcc_truly_dropped(to, cc, bcc),
+        ledger_id=ledger_id,
+        warning=warning,
     ).model_dump()
+
+
+async def _read_back_draft(
+    imap: ImapConnectionManager, uid: int, *, expect_bcc: bool
+) -> tuple[str | None, bool | None]:
+    """The Message-ID Bridge reports for a just-appended draft, and whether it kept Bcc.
+
+    Best effort: (None, None) when the draft cannot be read back. Bcc is None unless
+    one was expected.
+    """
+    try:
+        rows = await imap.fetch_raw_messages("drafts", uids=[uid], headers_only=True)
+    except Exception as exc:  # the draft is saved either way; the read-back is advisory
+        logger.info("Could not read back draft UID %s: %s", uid, type(exc).__name__)
+        return None, None
+    if not rows:
+        return None, None
+    msg = parse_raw(rows[0][1])
+    return str(msg.get("Message-ID", "")).strip() or None, (("Bcc" in msg) if expect_bcc else None)
 
 
 async def send_message_impl(
@@ -1109,6 +1191,221 @@ async def send_message_impl(
         ),
     )
     return SendResult(message_id=message_id, recipients=envelope_recipients).model_dump()
+
+
+# ---------------------------------------------------------------------------
+# Draft-then-approve (§6, §7): proton_list_drafts / proton_send_draft
+# ---------------------------------------------------------------------------
+
+MAX_DRAFT_SCAN = 100
+
+# Top-level headers of an approved draft that go out (plus every Content-*); From, Date
+# and Message-ID are set fresh, and Bcc travels only in the envelope.
+_SENT_HEADERS = frozenset(
+    {"to", "cc", "subject", "in-reply-to", "references", "reply-to", "mime-version"}
+)
+
+
+async def _folder_messages(
+    imap: ImapConnectionManager, where: Literal["drafts", "approved"], *, full: bool
+) -> list[FolderMessage] | None:
+    """Messages of Drafts or the trusted Approved folder; None if Approved does not exist."""
+    rows = await imap.fetch_raw_messages(where, headers_only=not full, cap=MAX_DRAFT_SCAN)
+    if rows is None:
+        return None
+    return [folder_message(uid, parse_raw(raw), full=full) for uid, raw in rows]
+
+
+async def list_drafts_impl(
+    settings: ComlinkSettings,
+    pool: AccountPool,
+    ledger: DraftLedger,
+    *,
+    address: str | None = None,
+    limit: int = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Ledger records joined with where each draft sits now (never bodies)."""
+    limit = max(1, min(limit, MAX_LIMIT))
+    everything = ledger.records()
+    records = everything
+    if address is not None and address.strip():
+        wanted = normalize_address(address)
+        records = [r for r in records if normalize_address(str(r["from_address"])) == wanted]
+    chosen = records[::-1][:limit]
+    where: dict[str, tuple[list[FolderMessage], list[FolderMessage], str | None]] = {}
+    for owner in dict.fromkeys(normalize_address(str(r["from_address"])) for r in chosen):
+        try:
+            _resolved, manager = pool.resolve(owner)
+            drafts = await _folder_messages(manager, "drafts", full=False) or []
+            approved = await _folder_messages(manager, "approved", full=True) or []
+            where[owner] = (drafts, approved, None)
+        except ComlinkError as exc:
+            where[owner] = ([], [], str(exc))
+        except Exception as exc:  # one address must not break the listing
+            where[owner] = ([], [], redacted_message(exc, _raw_secrets(settings)))
+    out: list[dict[str, Any]] = []
+    for record in chosen:
+        drafts, approved, error = where[normalize_address(str(record["from_address"]))]
+        if match_record(record, approved, everything)[0] is not None:
+            location = "Approved"
+        elif match_record(record, drafts, everything)[0] is not None:
+            location = "Drafts"
+        else:
+            location = "unknown" if error else "gone"
+        stored = str(record.get("state", PENDING))
+        if stored in (SENDING, SENT):
+            state = stored
+        elif location == "Approved":
+            state = "approved"
+        elif location == "gone":
+            state = "missing"
+        else:
+            state = PENDING
+        entry = {
+            key: record.get(key)
+            for key in (
+                "ledger_id",
+                "message_id",
+                "bridge_message_id",
+                "bridge_uid",
+                "from_address",
+                "principal",
+                "session_id",
+                "created",
+                "to",
+                "cc",
+                "bcc",
+                "subject",
+                "bcc_persisted",
+            )
+        }
+        entry.update(state=state, location=location)
+        if error:
+            entry["warning"] = error
+        out.append(entry)
+    return {"drafts": out, "count": len(out), "total": len(records)}
+
+
+async def send_draft_impl(
+    settings: ComlinkSettings,
+    pool: AccountPool,
+    rate_limiter: RateLimiter,
+    ledger: DraftLedger,
+    *,
+    message_id: str,
+    confirm: bool,
+    from_address: str | None = None,
+) -> dict[str, Any]:
+    """Send a draft Brandon approved: confirm → ledger → Approved folder → gate → SMTP.
+
+    The allowlist is replaced by his approval; From-address policy, the rate limit and
+    the audit still apply. Recipients and body are read from the approved message
+    itself, so what he saw (and any edit he made) is what goes. NEVER writes to IMAP
+    (§3.6): the draft stays where it is and the ledger's ``sent`` state blocks a re-send.
+    """
+    if confirm is not True:
+        raise SendBlocked.confirm_not_asserted("proton_send_draft")
+    sender, manager = pool.resolve_sender(from_address)
+    if not settings.send_allowed_from(sender):
+        raise SendBlocked.address_read_only(sender)
+    record = ledger.find(message_id)
+    if record is None:
+        raise SendBlocked.draft_not_in_ledger(message_id)
+    owner = str(record["from_address"])
+    if normalize_address(owner) != normalize_address(sender):
+        raise SendBlocked.draft_wrong_address(message_id, owner, sender)
+    if record.get("state") != PENDING:
+        raise SendBlocked.draft_already_sent(message_id, str(record.get("state")))
+    approved = await _folder_messages(manager, "approved", full=True)
+    if approved is None:
+        raise SendBlocked.approved_folder_missing(sender)
+    found, ambiguous = match_record(record, approved, ledger.records())
+    if found is None:
+        raise (
+            SendBlocked.draft_ambiguous(message_id)
+            if ambiguous
+            else SendBlocked.draft_not_approved(message_id)
+        )
+    recipients = message_recipients(found.message)
+    envelope = _dedupe_preserve_order([*recipients["to"], *recipients["cc"], *recipients["bcc"]])
+    if not envelope:
+        raise SendBlocked.draft_no_recipients(message_id, record.get("bcc_persisted") is False)
+    outgoing = copy.deepcopy(found.message)
+    # Keep only headers that describe the message; anything Bridge or the Proton client
+    # added to the stored draft (internal ids, X-Pm-*) is not forwarded to recipients.
+    for header in {key.lower() for key in outgoing}:
+        if header not in _SENT_HEADERS and not header.startswith("content-"):
+            del outgoing[header]
+    outgoing["From"] = sender
+    outgoing["Date"] = email.utils.formatdate(localtime=True)
+    outgoing["Message-ID"] = email.utils.make_msgid(domain=_sender_domain(sender))
+    ledger_id = str(record["ledger_id"])
+    now = time.monotonic()
+    rate_limiter.reserve(now, settings.send_max_per_hour)
+    try:
+        try:
+            claimed = ledger.transition(
+                ledger_id,
+                PENDING,
+                SENDING,
+                sending_at=ledger_timestamp(),
+                # Which approved message this send used up: no other draft may reuse it.
+                claimed_header_id=found.header_id,
+                claimed_fingerprint=found.fingerprint,
+            )
+        except OSError as exc:
+            raise SendBlocked.draft_ledger_unwritable() from exc
+        if not claimed:
+            raise SendBlocked.draft_already_sent(message_id, SENDING)
+    except BaseException:
+        rate_limiter.release(now)
+        raise
+    try:
+        password = settings.resolve_password(sender)
+        sent_id = await smtp.send_message(
+            settings, password, outgoing, envelope_recipients=envelope, username=sender
+        )
+    except Exception:
+        # A failed send burns no budget and leaves the draft pending (retryable).
+        rate_limiter.release(now)
+        try:
+            ledger.transition(ledger_id, SENDING, PENDING)
+        except OSError:
+            logger.warning("Could not return draft %s to pending; it stays 'sending'", ledger_id)
+        raise
+    except BaseException:
+        # Cancelled mid-send: whether it went out is unknown, so the draft stays
+        # 'sending' and is never sent again, and the rate slot stays spent (fail closed).
+        raise
+    try:
+        ledger.transition(
+            ledger_id, SENDING, SENT, sent_at=ledger_timestamp(), sent_message_id=sent_id
+        )
+    except OSError:
+        logger.warning("Draft %s was sent but the ledger could not record it", ledger_id)
+    edited = recipients_differ(record, recipients)
+    append_audit(
+        settings,
+        send_audit_entry(
+            envelope,
+            str(outgoing["Subject"]),
+            sent_id,
+            transport=settings.transport,
+            from_address=sender,
+            extra={
+                "approved_draft": True,
+                "draft_message_id": record["message_id"],
+                "ledger_id": ledger_id,
+                "recipients_edited": edited,
+            },
+        ),
+    )
+    return {
+        **SendResult(message_id=sent_id, recipients=envelope).model_dump(),
+        "draft_message_id": record["message_id"],
+        "ledger_id": ledger_id,
+        "recipients_edited": edited,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1201,6 +1498,9 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
     # One process-lifetime rate limiter shared by the send tool and the health
     # check (§7.1). A per-call limiter would silently disable the limit.
     rate_limiter = RateLimiter()
+    # Draft ledger beside the audit log (same writable volume): what proton_save_draft
+    # wrote, so proton_send_draft only ever sends a draft Brandon approved.
+    ledger = DraftLedger.from_settings(settings)
 
     # Startup warning: send enabled with no allowlist = any-recipient mode (§5, §7.1).
     # Suppressed under read_only, where the send tool is never registered regardless.
@@ -1458,10 +1758,23 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             )
         )
 
+    @tool(annotations=_READ_ONLY)
+    async def proton_list_drafts(address: str | None = None, limit: int = DEFAULT_LIMIT) -> str:
+        """List drafts saved through proton_save_draft and where each one is now.
+
+        Each entry carries its recipients (to/cc/bcc), subject, ids and a `state`:
+        pending (waiting in Drafts), approved (Brandon moved it into the Approved
+        folder in a Proton client — Bridge shows that about a minute after the move),
+        sending, sent, or missing (no longer in Drafts or Approved). `location` says
+        where it sits. Never returns bodies. Newest first; `address` narrows to one
+        From address, `limit` defaults to 25 (max 100).
+        """
+        return _dump(await list_drafts_impl(settings, pool, ledger, address=address, limit=limit))
+
     # Read-only mode (§7.1 registration-time gating, mirrored): when
     # COMLINK_READ_ONLY=true, NONE of the write/organize/compose tools are
     # registered, so the entire mutating surface is invisible to the client —
-    # not registered-then-refusing. Only the seven read tools above remain.
+    # not registered-then-refusing. Only the eight read tools above remain.
     if not settings.read_only:
 
         @tool()
@@ -1617,6 +1930,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                     body_text=body_text,
                     in_reply_to_uid=in_reply_to_uid,
                     in_reply_to_folder=in_reply_to_folder,
+                    ledger=ledger,
                 )
             )
 
@@ -1670,6 +1984,37 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                         confirm=confirm,
                         in_reply_to_uid=in_reply_to_uid,
                         in_reply_to_folder=in_reply_to_folder,
+                    )
+                )
+
+            @tool(annotations=_DESTRUCTIVE)
+            async def proton_send_draft(
+                message_id: str,
+                confirm: bool,
+                from_address: str | None = None,
+            ) -> str:
+                """Send a draft that Brandon has approved in a Proton client.
+
+                `message_id` is the Message-ID (or ledger_id) proton_save_draft returned.
+                Sends only a draft Comlink saved that Brandon has moved into the top-level
+                'Approved' folder of the From address's mailbox; anything else is refused
+                — ask Brandon to approve it in Proton (you cannot: moving into or creating
+                'Approved' is refused). Bridge shows an approval about a minute after the
+                move, so if it was just approved wait about two minutes and retry. The
+                message is sent as Brandon saw it, including edits he made; the recipient
+                allowlist is replaced by his approval, but the rate limit and audit apply.
+                A draft is sent once. `confirm` must be true. `from_address` is required
+                when several are configured. Returns the sent Message-ID and recipients.
+                """
+                return _dump(
+                    await send_draft_impl(
+                        settings,
+                        pool,
+                        rate_limiter,
+                        ledger,
+                        message_id=message_id,
+                        confirm=confirm,
+                        from_address=from_address,
                     )
                 )
 

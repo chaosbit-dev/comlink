@@ -81,6 +81,23 @@ class InvalidTarget(ComlinkError):
         )
 
     @classmethod
+    def approved_move(cls) -> InvalidTarget:
+        return cls(
+            "Refusing to move messages into 'Approved': that folder is Brandon's approval "
+            "signal for drafts, and an agent must not approve its own draft. Ask Brandon "
+            "to approve the draft in a Proton client (move it into Approved), then use "
+            "proton_send_draft."
+        )
+
+    @classmethod
+    def approved_create(cls, name: str) -> InvalidTarget:
+        return cls(
+            f"Refusing to create '{name}': the name 'Approved' is reserved for Brandon's "
+            "draft-approval folder, which he creates himself in a Proton client. Pick a "
+            "different name."
+        )
+
+    @classmethod
     def delete_from_protected(cls, folder: str) -> InvalidTarget:
         return cls(
             f"Refusing to delete from '{folder}': Trash and Spam are protected — delete "
@@ -119,11 +136,83 @@ class SendBlocked(ComlinkError):
         )
 
     @classmethod
-    def confirm_not_asserted(cls) -> SendBlocked:
+    def confirm_not_asserted(cls, tool: str = "proton_send_message") -> SendBlocked:
         return cls(
-            "Send blocked: confirm must be set to true to send. proton_send_message will "
+            f"Send blocked: confirm must be set to true to send. {tool} will "
             "not send without an explicit confirm=true — set it only when a human has "
             "approved this exact outbound message, or use proton_save_draft instead."
+        )
+
+    @classmethod
+    def draft_not_in_ledger(cls, key: str) -> SendBlocked:
+        return cls(
+            f"Send blocked: '{key}' is not a draft saved by Comlink (it is not in the draft "
+            "ledger). Only drafts made with proton_save_draft can be sent; list them with "
+            "proton_list_drafts, or save a new draft and ask Brandon to approve it."
+        )
+
+    @classmethod
+    def draft_wrong_address(cls, key: str, owner: str, given: str) -> SendBlocked:
+        return cls(
+            f"Send blocked: draft '{key}' belongs to {owner}, not {given}. Pass "
+            f"from_address={owner}."
+        )
+
+    @classmethod
+    def draft_already_sent(cls, key: str, state: str) -> SendBlocked:
+        if state == "sending":
+            detail = (
+                "A send of this draft started and did not finish, so it may already have "
+                "gone out. Check Sent in a Proton client; it will not be retried"
+            )
+        else:
+            detail = "It was already sent and will not be sent again"
+        return cls(
+            f"Send blocked: draft '{key}' is in state '{state}'. {detail}. Save a new draft "
+            "if another message is wanted."
+        )
+
+    @classmethod
+    def draft_not_approved(cls, key: str) -> SendBlocked:
+        return cls(
+            f"Send blocked: draft '{key}' is not in the Approved folder. Ask Brandon to "
+            "approve it by moving it into the 'Approved' folder in a Proton client. If he "
+            "just did, Bridge shows the move only after about a minute: wait about two "
+            "minutes and retry (proton_list_drafts shows its state). Only the newest 50 "
+            "messages in Approved are considered, so if it holds more, ask Brandon to "
+            "move old sent drafts out of it."
+        )
+
+    @classmethod
+    def approved_folder_missing(cls, address: str) -> SendBlocked:
+        return cls(
+            f"Send blocked: {address} has no top-level 'Approved' folder. Ask Brandon to "
+            "create it in a Proton client and move the draft into it."
+        )
+
+    @classmethod
+    def draft_ambiguous(cls, key: str) -> SendBlocked:
+        return cls(
+            f"Send blocked: draft '{key}' can only be matched to a message in Approved by "
+            "its content, and another saved draft has identical content. Ask Brandon to "
+            "approve a draft that differs, or save a fresh draft."
+        )
+
+    @classmethod
+    def draft_no_recipients(cls, key: str, bcc_dropped: bool) -> SendBlocked:
+        extra = (
+            " Bridge dropped the Bcc header when the draft was saved, so a Bcc-only draft "
+            "carries no recipients; save it again with a To address."
+            if bcc_dropped
+            else " Ask Brandon to check the draft's recipients."
+        )
+        return cls(f"Send blocked: the approved draft '{key}' has no recipients.{extra}")
+
+    @classmethod
+    def draft_ledger_unwritable(cls) -> SendBlocked:
+        return cls(
+            "Send blocked: the draft ledger could not be written, so the send could not be "
+            "recorded. Nothing was sent. Check the audit volume and retry."
         )
 
 

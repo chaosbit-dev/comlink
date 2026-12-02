@@ -180,7 +180,7 @@ Counts messages by lowercased sender `mailbox@host`, sender domain, or `List-Id`
 
 **`proton_move_messages`** — write, idempotent-ish
 Params: `uids: list[int]` (max 50), `source_folder`, `destination_folder`.
-Validates destination is a folder (not a label). Returns per-UID success/failure.
+Validates destination is a folder (not a label). **Refuses any destination that is, or resolves to, the `Approved` folder** (any case or whitespace, with or without `Folders/`, any parent path): that folder is Brandon's draft-approval signal (§7.7). Moving *out of* it is allowed. Returns per-UID success/failure.
 
 **`proton_mark_messages`** — write, idempotent
 Params: `uids`, `folder`, `mark: read | unread | flagged | unflagged`.
@@ -189,13 +189,22 @@ Params: `uids`, `folder`, `mark: read | unread | flagged | unflagged`.
 Params: `uids`, `folder`. **Implementation: move to Trash. Never EXPUNGE, never touch Trash itself** (deleting *from* Trash is rejected with an error directing the user to the web app). Audited.
 
 **`proton_create_folder`** — write
-Params: `name`, `kind: folder | label`, optional `parent` (folders only). Creates under the correct `Folders/`/`Labels/` namespace.
+Params: `name`, `kind: folder | label`, optional `parent` (folders only). Creates under the correct `Folders/`/`Labels/` namespace. **Refuses the name `Approved`** for any kind, parent, case or whitespace variant (§7.7).
 
 ### Compose (Epic 3)
 
 **`proton_save_draft`** — write
 Params: `to`, `cc`, `bcc`, `subject`, `body_text`, optional `in_reply_to_uid` + `in_reply_to_folder` (sets `In-Reply-To`/`References` headers and `Re:` subject).
-Builds RFC 5322 message, APPENDs to `Drafts` with `\Draft` flag. Returns the new draft's UID. This is the default compose path — drafts are reviewable in any Proton client before a human sends them.
+Builds RFC 5322 message, APPENDs to `Drafts` with `\Draft` flag. Returns the new draft's UID, Message-ID and `ledger_id`. This is the default compose path — drafts are reviewable in any Proton client before a human sends them.
+**A draft carries a `Bcc` header** (drafts only; this amends the Bcc-never-in-header rule, which still holds for everything that is sent) so Brandon sees every recipient when he approves it. After the APPEND the draft is read back; if Bridge dropped the header, `bcc_dropped` still lists the Bcc-only recipients and a Bcc-only draft is refused at send time.
+**Ledger.** Each draft is recorded in `drafts.jsonl`, in the same directory as `COMLINK_AUDIT_LOG` (the writable volume): RFC Message-ID, the Message-ID and UID Bridge reported after APPEND, From address, principal, time, to/cc/bcc, subject, a sha256 content fingerprint (From, sorted recipients, Subject, body text) and a state. **Bodies are never stored.** State changes rewrite the file through a temp file and rename, under a lock. A missing, unreadable or corrupt ledger means nothing is sendable.
+
+**`proton_list_drafts`** — `readOnly`, stays registered in read-only mode
+Params: `address`, `limit`. Ledger records joined with where each draft sits now: `location` (`Drafts`, `Approved`, `gone`, `unknown`) and `state` (`pending`, `approved`, `sending`, `sent`, `missing`). `approved` means "found in `Approved`"; Bridge shows a moved draft there only after about a minute. Never returns bodies.
+
+**`proton_send_draft`** — write, `destructiveHint: true`, **registered only when `COMLINK_ALLOW_SEND=true` and not read-only** (same gate as `proton_send_message`)
+Params: `message_id` (a ledger key: RFC Message-ID, Bridge id or ledger id), `confirm: true`, `from_address`.
+Sends **only** a message that is in the ledger, currently inside the top-level `Approved` folder (exact raw name `Folders/Approved` — a nested `X/Approved` or a label of that name never counts) of the From address's mailbox, and in state `pending`. The approved message is found by, in order: RFC Message-ID, the Bridge id recorded at APPEND, then content fingerprint (the last only when no other ledger record shares it). Recipients and body are read from the approved message, so Brandon's edits are what goes (audited as `recipients_edited`); Bcc is stripped from the header into the SMTP envelope; a fresh Message-ID and Date are set; In-Reply-To, References and attachments are kept. It skips the recipient allowlist (his approval replaces it) but still applies `COMLINK_NO_SEND_ADDRESSES`, the rate limit (slot released on failure) and the audit (`approved_draft`, `draft_message_id`, `ledger_id`, `recipients_edited`). An approved message is used once: the send records which message it consumed (`claimed_header_id`, `claimed_fingerprint`), and the fingerprint step skips any message whose id belongs to another ledger record or that another record claimed, so a new draft copying an approved (edited) message cannot replay it. Only the newest 50 messages in `Approved` (and 100 in Drafts) are read, so move old sent drafts out of `Approved`; beyond that an older approval reads as not approved (fails closed). `session_id` in the ledger is always null: tools receive no MCP request context, so there is no session id to record (the principal is recorded). The ledger goes `pending` → `sending` before SMTP and → `sent` after; a `sending` or `sent` draft is never sent again, including after a crash between the two; a failed SMTP send returns it to `pending`. It reads IMAP but never writes: no APPEND to Sent (§3.6), no expunge, the draft stays where it is.
 
 **`proton_send_message`** — write, `destructiveHint: true`, **registered only when `COMLINK_ALLOW_SEND=true`**
 Same params as draft, plus required `confirm: true` (schema-level — the agent must explicitly assert it).
@@ -217,7 +226,8 @@ Verifies IMAP + SMTP connectivity, reports Bridge reachability, account, folder 
 4. **Credentials:** password via command (Keychain/Vaultwarden) preferred; never logged, never echoed in errors; redaction helper in `errors.py` scrubs the password from any exception text before it leaves the server.
 5. **Audit trail:** sends and deletes append to JSONL with enough detail to reconstruct what an agent did and when.
 6. **Split address mode widens the trust boundary.** Whoever passes Cloudflare Access to Comlink can read and organize (move, mark, soft-delete, create folders in) *every* configured address, not just brandon@: kamino@ (the bot's GitHub mail, including token and sign-in notices), security@, conduct@, oss@, hello@ and admin@. A compromised Access identity or a prompt-injected client therefore reaches those mailboxes, and mail there can trigger account recovery or sign-in flows. **It can also send as any of them** (security@, conduct@, admin@, …): mail From those addresses is trusted by recipients and by the services that send to them, so a hijacked session can impersonate them. The send gate is deliberately global rather than per address — the allowlist, confirm and hourly cap bound outbound mail whichever address is used — and `COMLINK_NO_SEND_ADDRESSES` takes high-trust addresses out of send entirely. Mitigations: the address list is explicit config (adding one is a deliberate change plus a credential), per-address credentials, read-only mode, soft deletes with audit, and the Access email allowlist. List only addresses that need to be served.
-7. **TLS:** `no-verify` refused for non-localhost hosts at config-validation time.
+7. **Draft approval is something Claude has no tool to produce.** All Claude sessions arrive as Brandon's Access identity, so a "who approved" stamp could not tell them apart. The approval signal is therefore a message sitting in a top-level folder named exactly `Approved`, which Brandon fills from a Proton client (mostly the phone). A flag would not do: `proton_mark_messages` can set one. Every tool that could put a message there is closed: `proton_move_messages` refuses an `Approved` destination, `proton_create_folder` refuses the name, `proton_mark_messages` only touches `\Seen`/`\Flagged` in place, `append_draft` writes only to Drafts, and there is no copy, rename or append-to-arbitrary-folder tool (`tests/unit/test_self_approval.py` enumerates the registered write tools and the IMAP write calls). `proton_send_draft` replaces the recipient allowlist for an approved draft but not the rate limit, the per-address send block or the audit, and it trusts only a ledger match inside the exact top-level folder. Residual risk: Bridge serves a moved draft under its own id, so the match falls back to a content fingerprint; identical drafts are refused as ambiguous rather than guessed.
+8. **TLS:** `no-verify` refused for non-localhost hosts at config-validation time.
 
 ---
 
