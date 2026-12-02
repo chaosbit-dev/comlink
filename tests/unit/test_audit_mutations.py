@@ -9,10 +9,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 import comlink.bridge.smtp as smtp_module
 import comlink.guardrails as guardrails
+import comlink.server as server_module
 from comlink.bridge.parsing import UNTRUSTED_CONTENT_MARKER
 from comlink.errors import ComlinkError, InvalidTarget
 from comlink.guardrails import RateLimiter
@@ -261,6 +263,30 @@ class TestAuditNeverFailsTheCall:
             destination_folder="x",
             uidvalidity=1,
             settings=settings,
+        )
+        assert payload["succeeded"] == [1]
+        (entry,) = _audit(audit_path)
+        assert entry["message_ids"] is None
+
+    async def test_slow_lookup_times_out_and_the_move_still_runs(
+        self, audit_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(server_module, "MESSAGE_ID_LOOKUP_TIMEOUT", 0.05)
+
+        class Slow(FakeManager):
+            async def fetch_message_ids(
+                self, folder: str, uids: list[int], *, uidvalidity: int
+            ) -> dict[int, str | None]:
+                await anyio.sleep(5)
+                return {}
+
+        payload = await move_messages_impl(
+            Slow(),  # type: ignore[arg-type]
+            uids=[1],
+            source_folder="INBOX",
+            destination_folder="x",
+            uidvalidity=1,
+            settings=make_settings(audit_log=audit_path),
         )
         assert payload["succeeded"] == [1]
         (entry,) = _audit(audit_path)

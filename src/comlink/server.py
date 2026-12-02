@@ -813,7 +813,7 @@ def _require_uids(uids: list[int]) -> None:
         )
 
 
-MESSAGE_ID_LOOKUP_TIMEOUT = 10.0
+MESSAGE_ID_LOOKUP_TIMEOUT = 5.0
 
 
 async def _lookup_message_ids(
@@ -821,7 +821,10 @@ async def _lookup_message_ids(
 ) -> dict[int, str | None] | None:
     """Message-IDs of *uids* for the audit entry, read before a move/delete changes the UIDs.
 
-    One batched header fetch, bounded in time. Any failure (or a UIDVALIDITY mismatch,
+    One batched header fetch, bounded in time while it waits for the connection lock. A
+    fetch already running in its worker thread is never abandoned mid-command (that could
+    leave the connection in an unknown state for the write that follows); the IMAP socket
+    timeout bounds it. Any failure (or a UIDVALIDITY mismatch,
     which the operation itself will refuse) gives None: the audit entry records
     ``message_ids: null`` and the tool call carries on.
     """

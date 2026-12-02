@@ -201,6 +201,15 @@ def build_search_criteria(
 # ---------------------------------------------------------------------------
 
 
+MAX_AUDIT_MESSAGE_ID = 255
+
+
+def _clean_message_id(value: str) -> str:
+    """A sender-controlled Message-ID, made safe to log: no control characters, bounded."""
+    printable = "".join(ch for ch in value if ch.isprintable())
+    return printable.strip()[:MAX_AUDIT_MESSAGE_ID]
+
+
 class ImapConnectionManager:
     """Lazy, lock-serialized, thread-offloaded IMAP connection to the Bridge."""
 
@@ -534,7 +543,7 @@ class ImapConnectionManager:
                 value = None
                 if raw is not None:
                     header = email.message_from_bytes(raw).get("Message-ID")
-                    value = str(header).strip() if header else None
+                    value = _clean_message_id(str(header)) if header else None
                 found[uid] = value or None
             return found
 

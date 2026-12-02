@@ -222,6 +222,34 @@ class TestFetchMessageIds:
         assert await manager.fetch_message_ids("INBOX", [1], uidvalidity=99) == {}
 
 
+class TestLookupThenWrite:
+    async def test_lookup_does_not_stop_a_following_move_mark_or_delete(
+        self, bridge: FakeBridgeState
+    ) -> None:
+        bridge.raw_messages[("INBOX", 1)] = b"Message-ID: <a@example.org>\r\n\r\nb"
+        bridge.folders.append(((), "Trash"))
+        manager = make_manager()
+        results = []
+        await manager.fetch_message_ids("INBOX", [1], uidvalidity=1)
+        results.append(await manager.move_messages("INBOX", "Folders/receipts", [1], uidvalidity=1))
+        await manager.fetch_message_ids("INBOX", [1], uidvalidity=1)
+        results.append(await manager.mark_messages("INBOX", [1], "read", uidvalidity=1))
+        await manager.fetch_message_ids("INBOX", [1], uidvalidity=1)
+        results.append(await manager.move_to_trash("INBOX", [1], uidvalidity=1))
+        for result in results:
+            assert result.succeeded == [1]
+            assert result.failed == []
+
+    async def test_message_id_is_bounded_and_printable(self, bridge: FakeBridgeState) -> None:
+        bridge.raw_messages[("INBOX", 1)] = b"Message-ID: <" + b"x" * 400 + b"\x07@e.org>\r\n\r\nb"
+        manager = make_manager()
+        found = await manager.fetch_message_ids("INBOX", [1], uidvalidity=1)
+        value = found[1]
+        assert value is not None
+        assert len(value) == 255
+        assert "\x07" not in value
+
+
 class TestStaleUidWrites:
     """A stale/absent UID on a write op must surface UidStale and mutate nothing
     else — the silent-corruption guard of §3.5 (Epic 4)."""
