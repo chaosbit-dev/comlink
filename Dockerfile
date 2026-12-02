@@ -8,11 +8,11 @@
 # build --platform linux/amd64, import into k3s containerd, kubectl apply -k.
 
 # ---- Stage 1: builder -------------------------------------------------------
-# uv's official image with Python 3.14 baked in (bookworm-slim base, matching
-# stage 2's python:3.14-slim-bookworm so the resolved interpreter is identical).
+# uv's official image with Python 3.14 baked in (trixie-slim base, matching
+# stage 2's python:3.14-slim-trixie so the resolved interpreter is identical).
 # uv publishes no tag combining a uv version with Python 3.14, so the digest is
 # the pin; it tracks whatever uv was current when the digest was resolved.
-FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim@sha256:7cf77f594be8042dab6daa9fe326f90962252268b4f120a7f5dccce4d947e6c1 AS builder
+FROM ghcr.io/astral-sh/uv:python3.14-trixie-slim@sha256:43543ac0088cb17d2d690ee9a837bbabbdf4a7ca688789514390ef5839cb4401 AS builder
 
 # uv build-time behavior:
 #   - compile bytecode for faster cold starts
@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
 # ---- Stage 2: runtime -------------------------------------------------------
-FROM python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS runtime
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS runtime
 
 # Non-root runtime user (fixed UID/GID so the K8s securityContext can pin it).
 # 65532 is the conventional "nonroot" UID (matches distroless), unprivileged.
