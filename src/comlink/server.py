@@ -54,10 +54,15 @@ from comlink.drafts import (
 )
 from comlink.errors import ComlinkError, SendBlocked, redacted_message
 from comlink.guardrails import (
+    AUDIT_TAIL_MAX_LIMIT,
     RateLimiter,
-    append_audit,
+    aligned_message_ids,
     check_allowlist,
+    create_folder_audit_entry,
     delete_audit_entry,
+    mutation_audit_entry,
+    read_audit_tail,
+    record_audit,
     send_audit_entry,
 )
 from comlink.models import (
@@ -808,6 +813,27 @@ def _require_uids(uids: list[int]) -> None:
         )
 
 
+MESSAGE_ID_LOOKUP_TIMEOUT = 10.0
+
+
+async def _lookup_message_ids(
+    imap: ImapConnectionManager, folder: str, uids: list[int], uidvalidity: int
+) -> dict[int, str | None] | None:
+    """Message-IDs of *uids* for the audit entry, read before a move/delete changes the UIDs.
+
+    One batched header fetch, bounded in time. Any failure (or a UIDVALIDITY mismatch,
+    which the operation itself will refuse) gives None: the audit entry records
+    ``message_ids: null`` and the tool call carries on.
+    """
+    try:
+        with anyio.fail_after(MESSAGE_ID_LOOKUP_TIMEOUT):
+            found = await imap.fetch_message_ids(folder, uids, uidvalidity=uidvalidity)
+    except Exception:
+        logger.warning("Message-ID lookup for the audit entry failed", exc_info=True)
+        return None
+    return found or None
+
+
 async def move_messages_impl(
     imap: ImapConnectionManager,
     *,
@@ -815,10 +841,28 @@ async def move_messages_impl(
     source_folder: str,
     destination_folder: str,
     uidvalidity: int,
+    settings: ComlinkSettings | None = None,
+    address: str | None = None,
 ) -> dict[str, Any]:
     _require_uids(uids)
+    found = await _lookup_message_ids(imap, source_folder, uids, uidvalidity) if settings else None
     result = await imap.move_messages(
         source_folder, destination_folder, uids, uidvalidity=uidvalidity
+    )
+    # settings is None only for callers outside the server (tests): no audit then.
+    failed = [item.uid for item in result.failed]
+    record_audit(
+        settings,
+        lambda: mutation_audit_entry(
+            "move",
+            result.folder,
+            result.succeeded,
+            failed,
+            transport=_transport(settings),
+            address=address,
+            message_ids=aligned_message_ids(found, [*result.succeeded, *failed]),
+            extra={"dest_folder": destination_folder},
+        ),
     )
     payload = result.model_dump()
     payload["destination"] = destination_folder
@@ -832,9 +876,26 @@ async def mark_messages_impl(
     folder: str,
     mark: MarkAction,
     uidvalidity: int,
+    settings: ComlinkSettings | None = None,
+    address: str | None = None,
 ) -> dict[str, Any]:
     _require_uids(uids)
+    found = await _lookup_message_ids(imap, folder, uids, uidvalidity) if settings else None
     result = await imap.mark_messages(folder, uids, mark, uidvalidity=uidvalidity)
+    failed = [item.uid for item in result.failed]
+    record_audit(
+        settings,
+        lambda: mutation_audit_entry(
+            "mark",
+            result.folder,
+            result.succeeded,
+            failed,
+            transport=_transport(settings),
+            address=address,
+            message_ids=aligned_message_ids(found, [*result.succeeded, *failed]),
+            extra={"mark": mark},
+        ),
+    )
     payload = result.model_dump()
     payload["mark"] = mark
     return payload
@@ -850,19 +911,24 @@ async def delete_messages_impl(
     address: str | None = None,
 ) -> dict[str, Any]:
     _require_uids(uids)
+    found = await _lookup_message_ids(imap, folder, uids, uidvalidity)
     # move_to_trash raises (no audit entry) when refusing a protected source (§7.3).
     result = await imap.move_to_trash(folder, uids, uidvalidity=uidvalidity)
-    # Exactly one audit entry per successful delete call (§5, §7.5).
-    append_audit(
-        settings,
-        delete_audit_entry(
+    failed = [item.uid for item in result.failed]
+
+    def build() -> dict[str, Any]:
+        entry = delete_audit_entry(
             result.folder,
             result.succeeded,
-            [item.uid for item in result.failed],
+            failed,
             transport=settings.transport,
             address=address,
-        ),
-    )
+        )
+        entry["message_ids"] = aligned_message_ids(found, entry["uids"])
+        return entry
+
+    # Exactly one audit entry per successful delete call (§5, §7.5).
+    record_audit(settings, build)
     payload = result.model_dump()
     payload["destination"] = "Trash"
     return payload
@@ -874,6 +940,8 @@ async def create_folder_impl(
     name: str,
     kind: MailboxKind,
     parent: str | None = None,
+    settings: ComlinkSettings | None = None,
+    address: str | None = None,
 ) -> dict[str, Any]:
     if kind not in ("folder", "label"):
         raise ComlinkError("kind must be 'folder' or 'label'.")
@@ -883,7 +951,17 @@ async def create_folder_impl(
             "a label, or set kind='folder'."
         )
     raw, parent_clean = await imap.create_mailbox(name, kind, parent)
+    record_audit(
+        settings,
+        lambda: create_folder_audit_entry(
+            name, kind, parent_clean, transport=_transport(settings), address=address
+        ),
+    )
     return FolderCreated(name=name, kind=kind, raw=raw, parent=parent_clean).model_dump()
+
+
+def _transport(settings: ComlinkSettings | None) -> str:
+    return settings.transport if settings is not None else "stdio"
 
 
 # ---------------------------------------------------------------------------
@@ -1078,6 +1156,23 @@ async def save_draft_impl(
                 "proton_send_draft will not send it. Save it again once the audit volume "
                 "is writable."
             )
+    record_audit(
+        settings,
+        lambda: mutation_audit_entry(
+            "draft",
+            "Drafts",
+            [uid],
+            [],
+            transport=settings.transport,
+            address=sender if pool is not None and pool.multi else None,
+            message_ids=[message_id],
+            extra={
+                "message_id": message_id,
+                "ledger_id": ledger_id,
+                "recipients": _dedupe_preserve_order([*to, *cc, *bcc]),
+            },
+        ),
+    )
     return DraftCreated(
         uid=uid,
         subject=str(message["Subject"]),
@@ -1180,9 +1275,9 @@ async def send_message_impl(
         # Includes asyncio.CancelledError — a cancelled send must not hold a slot.
         rate_limiter.release(now)
         raise
-    append_audit(
+    record_audit(
         settings,
-        send_audit_entry(
+        lambda: send_audit_entry(
             envelope_recipients,
             str(message["Subject"]),
             message_id,
@@ -1384,9 +1479,9 @@ async def send_draft_impl(
     except OSError:
         logger.warning("Draft %s was sent but the ledger could not record it", ledger_id)
     edited = recipients_differ(record, recipients)
-    append_audit(
+    record_audit(
         settings,
-        send_audit_entry(
+        lambda: send_audit_entry(
             envelope,
             str(outgoing["Subject"]),
             sent_id,
@@ -1405,6 +1500,34 @@ async def send_draft_impl(
         "draft_message_id": record["message_id"],
         "ledger_id": ledger_id,
         "recipients_edited": edited,
+    }
+
+
+def audit_tail_impl(
+    settings: ComlinkSettings, *, since: str | None = None, limit: int = 50
+) -> dict[str, Any]:
+    """Recent audit entries (read-only; reads only the configured audit log, writes no line)."""
+    since_dt: datetime | None = None
+    if since is not None and since.strip():
+        try:
+            since_dt = datetime.fromisoformat(since.strip())
+        except ValueError:
+            raise ComlinkError(
+                f"Could not parse since={since!r}. Pass an ISO 8601 datetime such as "
+                "'2026-12-01T00:00:00Z' (no timezone means UTC), or omit it."
+            ) from None
+        if since_dt.tzinfo is None:
+            since_dt = since_dt.replace(tzinfo=UTC)
+    limit = max(1, min(limit, AUDIT_TAIL_MAX_LIMIT))
+    entries, truncated = read_audit_tail(settings.audit_log.expanduser(), since_dt, limit)
+    for entry in entries:
+        # Subjects (send entries) are attacker-controlled text: mark them like any other.
+        if isinstance(entry.get("subject"), str):
+            entry["subject"] = f"{UNTRUSTED_CONTENT_MARKER} {entry['subject']}"
+    return {
+        "untrusted_content": UNTRUSTED_SUMMARY_BANNER,
+        "entries": entries,
+        "truncated": truncated,
     }
 
 
@@ -1771,10 +1894,23 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
         """
         return _dump(await list_drafts_impl(settings, pool, ledger, address=address, limit=limit))
 
+    @tool(annotations=_READ_ONLY)
+    async def proton_audit_tail(since: str | None = None, limit: int = 50) -> str:
+        """Show what Comlink has done: the newest audit-log entries, oldest first.
+
+        Every successful move, mark, delete, create-folder, save-draft, send and
+        send-draft writes one entry (action, ts, folder, uids, message_ids, principal
+        and so on; never a body). `since` is an ISO 8601 datetime (no timezone means
+        UTC) and keeps entries at or after it; `limit` defaults to 50 (max 200).
+        Returns {entries, truncated}; truncated means older matching entries exist.
+        Subjects in send entries are untrusted text.
+        """
+        return _dump(audit_tail_impl(settings, since=since, limit=limit))
+
     # Read-only mode (§7.1 registration-time gating, mirrored): when
     # COMLINK_READ_ONLY=true, NONE of the write/organize/compose tools are
     # registered, so the entire mutating surface is invisible to the client —
-    # not registered-then-refusing. Only the eight read tools above remain.
+    # not registered-then-refusing. Only the read tools above remain.
     if not settings.read_only:
 
         @tool()
@@ -1795,16 +1931,20 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             `source_folder`) back unchanged. If Bridge has since reassigned UIDs the call
             is refused and nothing is moved; re-list and retry.
             """
+            resolved, imap = pool.resolve(address)
             return _dump(
-                await on_account(
+                await on_resolved(
                     pool,
-                    address,
+                    resolved,
+                    imap,
                     lambda manager: move_messages_impl(
                         manager,
                         uids=uids,
                         source_folder=source_folder,
                         destination_folder=destination_folder,
                         uidvalidity=uidvalidity,
+                        settings=settings,
+                        address=resolved if pool.multi else None,
                     ),
                 )
             )
@@ -1824,12 +1964,20 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             proton_list_messages / proton_search_messages; a mismatch refuses the call
             and marks nothing. Returns per-UID success/failure.
             """
+            resolved, imap = pool.resolve(address)
             return _dump(
-                await on_account(
+                await on_resolved(
                     pool,
-                    address,
+                    resolved,
+                    imap,
                     lambda manager: mark_messages_impl(
-                        manager, uids=uids, folder=folder, mark=mark, uidvalidity=uidvalidity
+                        manager,
+                        uids=uids,
+                        folder=folder,
+                        mark=mark,
+                        uidvalidity=uidvalidity,
+                        settings=settings,
+                        address=resolved if pool.multi else None,
                     ),
                 )
             )
@@ -1879,12 +2027,19 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             `kind` is 'folder' or 'label'. `parent` (folders only) nests the new
             folder under an existing folder; labels cannot be nested.
             """
+            resolved, imap = pool.resolve(address)
             return _dump(
-                await on_account(
+                await on_resolved(
                     pool,
-                    address,
+                    resolved,
+                    imap,
                     lambda manager: create_folder_impl(
-                        manager, name=name, kind=kind, parent=parent
+                        manager,
+                        name=name,
+                        kind=kind,
+                        parent=parent,
+                        settings=settings,
+                        address=resolved if pool.multi else None,
                     ),
                 )
             )
