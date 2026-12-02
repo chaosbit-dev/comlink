@@ -137,10 +137,12 @@ class Env:
         out = await list_drafts_impl(self.settings, self.pool, self.ledger, **kwargs)
         return out["drafts"]  # type: ignore[no-any-return]
 
-    def audit(self) -> list[dict[str, Any]]:
+    def audit(self, action: str = "send") -> list[dict[str, Any]]:
+        """Audit lines of one action (saving a draft also writes a ``draft`` line)."""
         if not self.audit_path.exists():
             return []
-        return [json.loads(line) for line in self.audit_path.read_text().splitlines()]
+        lines = [json.loads(line) for line in self.audit_path.read_text().splitlines()]
+        return [line for line in lines if line["action"] == action]
 
 
 @pytest.fixture
@@ -821,4 +823,7 @@ class TestThroughTheToolsAndRealManager:
 
 def env_audit(tmp_path: Path) -> list[dict[str, Any]]:
     path = tmp_path / "audit.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    if not path.exists():
+        return []
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    return [line for line in lines if line["action"] == "send"]

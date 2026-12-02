@@ -1,6 +1,6 @@
 """Read-only mode tool-surface gating (Epic 5, T5).
 
-COMLINK_READ_ONLY=true must register ONLY the eight read tools; every
+COMLINK_READ_ONLY=true must register ONLY the read tools; every
 write/organize/compose tool (and the send gate) must be invisible to the
 client — registration-time, mirroring the send gate's invisibility property
 (tests/unit/test_gate_invisibility.py). proton_health_check must surface the
@@ -26,6 +26,7 @@ READ_TOOLS = {
     "proton_wait_for_message",
     "proton_tally_messages",
     "proton_list_drafts",
+    "proton_audit_tail",
 }
 
 WRITE_TOOLS = {
@@ -62,10 +63,10 @@ class TestReadOnlyRegistration:
             {"read_only": True, "transport": "streamable-http"},
         ],
     )
-    async def test_read_only_registers_exactly_the_eight_read_tools(
+    async def test_read_only_registers_exactly_the_read_tools(
         self, overrides: dict[str, object]
     ) -> None:
-        # (read_only=True, *): ONLY the eight read tools, nothing else — not even
+        # (read_only=True, *): ONLY the read tools, nothing else — not even
         # the send tool when allow_send is also true (doubly gated).
         names = await _tool_names(**overrides)
         assert names == READ_TOOLS
