@@ -2,8 +2,9 @@
 
 Two slices:
 
-- Audit-append (Epic 2): every successful delete/send writes one JSONL line so
-  an agent's destructive/outbound actions are reconstructable (§5, §7.5).
+- Audit-append (Epic 2): every successful mutation (move, mark, delete, create
+  folder, save draft, send, send-draft) writes one JSONL line so an agent's actions
+  are reconstructable (§5, §7.5). ``proton_audit_tail`` reads the log back.
 - Send guardrails (Epic 3): recipient allowlist + sliding-window rate limit.
   The master env gate (``COMLINK_ALLOW_SEND``) is enforced at *registration*
   time in server.py — when off, ``proton_send_message`` is not even registered
@@ -16,8 +17,9 @@ import contextlib
 import json
 import logging
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from comlink.audit_context import current_principal
@@ -68,6 +70,72 @@ def delete_audit_entry(
     if address is not None:
         # Split address mode: (folder, uids) is only meaningful within one address's
         # mailbox. Absent for a single-address deployment, so its entries are unchanged.
+        entry["address"] = address
+    return entry
+
+
+def aligned_message_ids(
+    found: Mapping[int, str | None] | None, uids: list[int]
+) -> list[str | None] | None:
+    """Message-IDs in the order of *uids*; None when the lookup failed altogether."""
+    if found is None:
+        return None
+    return [found.get(uid) for uid in uids]
+
+
+def mutation_audit_entry(
+    action: str,
+    folder: str,
+    succeeded: list[int],
+    failed: list[int],
+    *,
+    transport: str = DEFAULT_TRANSPORT,
+    address: str | None = None,
+    message_ids: list[str | None] | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the audit entry of a move, mark or draft. No body, no subject, no secrets (§7.4).
+
+    Same requesting context as the delete entry (``transport``, ``principal``).
+    ``message_ids`` lines up with ``uids`` (succeeded then failed), a None item for a
+    message whose Message-ID could not be read, and is None when the lookup failed.
+    """
+    entry: dict[str, Any] = {
+        "ts": audit_timestamp(),
+        "action": action,
+        "transport": transport,
+        "principal": current_principal(),
+        "folder": folder,
+        "uids": list(succeeded) + list(failed),
+        "succeeded": list(succeeded),
+        "failed": list(failed),
+        "message_ids": message_ids,
+    }
+    if address is not None:
+        entry["address"] = address
+    if extra:
+        entry.update(extra)
+    return entry
+
+
+def create_folder_audit_entry(
+    name: str,
+    kind: str,
+    parent: str | None,
+    transport: str = DEFAULT_TRANSPORT,
+    address: str | None = None,
+) -> dict[str, Any]:
+    """Build the create-folder audit entry (no UIDs: nothing is addressed by UID)."""
+    entry: dict[str, Any] = {
+        "ts": audit_timestamp(),
+        "action": "create_folder",
+        "transport": transport,
+        "principal": current_principal(),
+        "name": name,
+        "kind": kind,
+        "parent": parent,
+    }
+    if address is not None:
         entry["address"] = address
     return entry
 
@@ -218,3 +286,94 @@ def append_audit(settings: ComlinkSettings, entry: Mapping[str, Any]) -> bool:
         logger.warning("Failed to append audit entry to %s: %s", path, exc)
         return False
     return True
+
+
+def record_audit(settings: ComlinkSettings | None, build: Callable[[], Mapping[str, Any]]) -> None:
+    """Build and append one audit entry; never raises (an audit fault must not fail the call)."""
+    if settings is None:
+        return
+    try:
+        append_audit(settings, build())
+    except Exception:
+        logger.warning("Failed to record audit entry", exc_info=True)
+
+
+AUDIT_TAIL_MAX_LIMIT = 200
+_AUDIT_CHUNK_BYTES = 64 * 1024
+_AUDIT_MAX_SCAN_BYTES = 16 * 1024 * 1024
+
+
+def _entry_ts(entry: Mapping[str, Any]) -> datetime | None:
+    raw = entry.get("ts")
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def read_audit_tail(
+    path: Path, since: datetime | None, limit: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """The last *limit* audit entries with ``ts >= since``, oldest first, and a truncated flag.
+
+    Reads backwards from the end of the file in bounded chunks, so cost follows the
+    size of the answer, not of the log, and stops at the first entry older than *since*
+    (the log is append-only, so timestamps are in order) or after a bounded scan.
+    Lines that are not a JSON object (such as a half-written last line) are skipped; old
+    lines lacking newer keys are returned as they are. ``truncated`` is True when
+    matching entries remain that were not returned. A missing file is an empty log.
+    """
+    found: list[dict[str, Any]] = []
+    truncated = False
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
+        return [], False
+    with handle:
+        position = handle.seek(0, 2)
+        scanned = 0
+        carry = b""
+        done = False
+        while position > 0 and not done:
+            if scanned >= _AUDIT_MAX_SCAN_BYTES:
+                truncated = True
+                break
+            step = min(_AUDIT_CHUNK_BYTES, position)
+            position -= step
+            handle.seek(position)
+            scanned += step
+            parts = (handle.read(step) + carry).split(b"\n")
+            # parts[0] may be the tail of a line that starts in an earlier chunk.
+            carry = parts[0] if position > 0 else b""
+            lines = parts[1:] if position > 0 else parts
+            for line in reversed(lines):
+                entry = _parse_audit_line(line)
+                if entry is None:
+                    continue
+                if since is not None:
+                    ts = _entry_ts(entry)
+                    if ts is None:
+                        continue
+                    if ts < since:
+                        done = True
+                        break
+                if len(found) >= limit:
+                    truncated = True
+                    done = True
+                    break
+                found.append(entry)
+    found.reverse()
+    return found, truncated
+
+
+def _parse_audit_line(line: bytes) -> dict[str, Any] | None:
+    if not line.strip():
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None

@@ -107,11 +107,11 @@ logged. Mirrors `src/comlink/config.py`.
 | `COMLINK_PASSWORD_COMMAND` | _unset_ | Shell command whose stdout is the app password, e.g. `security find-generic-password -s proton-bridge -w` (Keychain) or `bw get password proton-bridge` (Vaultwarden). **Wins over `COMLINK_PASSWORD` if both are set.** |
 | `COMLINK_TLS_MODE` | `verify` | `verify` or `no-verify`. `no-verify` is refused for non-localhost hosts. |
 | `COMLINK_TLS_CERT_PATH` | _unset_ | Pinned Bridge certificate for `verify` mode. |
-| `COMLINK_READ_ONLY` | `false` | When `true`, only the eight read tools are registered (`proton_health_check`, `proton_list_folders`, `proton_list_messages`, `proton_search_messages`, `proton_get_message`, `proton_wait_for_message`, `proton_tally_messages`, `proton_list_drafts`). Every write/organize/compose tool — including `proton_send_message` and `proton_send_draft` — is **not registered** and invisible to the client. Overrides `COMLINK_ALLOW_SEND`. |
+| `COMLINK_READ_ONLY` | `false` | When `true`, only the read tools are registered (`proton_health_check`, `proton_list_folders`, `proton_list_messages`, `proton_search_messages`, `proton_get_message`, `proton_wait_for_message`, `proton_tally_messages`, `proton_list_drafts`, `proton_audit_tail`). Every write/organize/compose tool — including `proton_send_message` and `proton_send_draft` — is **not registered** and invisible to the client. Overrides `COMLINK_ALLOW_SEND`. |
 | `COMLINK_ALLOW_SEND` | `false` | Master send gate. When `false`, `proton_send_message` and `proton_send_draft` are **not registered** — invisible to the client, not just refusing. |
 | `COMLINK_SEND_ALLOWLIST` | `""` | Comma-separated recipients. Exact address (`alice@chaosbit.dev`) or `*@domain` wildcard (`*@chaosbit.dev`). **Empty + send enabled = any recipient** (logged loudly at startup). |
 | `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window send rate limit. |
-| `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every send and delete. |
+| `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every mutation (move, mark, delete, create folder, save draft, send, send draft); read it with `proton_audit_tail`. |
 | `COMLINK_TRANSPORT` | `stdio` | `stdio` (Phase 1) or `streamable-http` (Phase 2, remote on Gonk behind Cloudflare Access). |
 | `COMLINK_HTTP_HOST` | `127.0.0.1` | Bind address for `streamable-http`. Use `0.0.0.0` in a container. Ignored for `stdio`. |
 | `COMLINK_HTTP_PORT` | `8000` | Bind port for `streamable-http`. Ignored for `stdio`. |
@@ -238,8 +238,17 @@ have a specific reason, and keep the allowlist tight when you turn it on.
   Spam is refused (empty those from a Proton client).
 - **Credentials.** Prefer `COMLINK_PASSWORD_COMMAND` (Keychain / Vaultwarden) over a static
   password. The password is never logged and is scrubbed from surfaced error text.
-- **Audit trail.** Every send and delete appends a line to `COMLINK_AUDIT_LOG`
-  (`~/.comlink/audit.jsonl` by default) with enough detail to reconstruct what an agent did.
+- **Audit trail.** Every successful mutation (move, mark, delete, create folder, save draft, send,
+  send draft) appends one line to `COMLINK_AUDIT_LOG` (`~/.comlink/audit.jsonl` by default) with
+  enough detail to reconstruct what an agent did. A refused or failed call writes nothing, and an
+  audit-write failure never fails the call. No bodies or secrets are logged. `proton_audit_tail`
+  (read-only, also available in read-only mode) returns recent entries: `since` (ISO 8601) and
+  `limit` (default 50, max 200) give `{entries, truncated}`; subjects in it are marked untrusted.
+  Line format: `ts`, `action` (`move|mark|delete|draft|create_folder|send`), `transport`,
+  `principal`, `address` (split mode); `folder`, `uids`, `succeeded`, `failed` and `message_ids`
+  (aligned with `uids`, null if the lookup failed) for message actions; `dest_folder` (move),
+  `mark` (mark), `message_id`, `ledger_id`, `recipients` (draft); `name`, `kind`, `parent`
+  (create folder).
 
 ### UIDs and UIDVALIDITY go together
 

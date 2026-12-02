@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import contextlib
+import email
 import imaplib
 import ssl
 import unicodedata
@@ -198,6 +199,15 @@ def build_search_criteria(
 # ---------------------------------------------------------------------------
 # Connection manager
 # ---------------------------------------------------------------------------
+
+
+MAX_AUDIT_MESSAGE_ID = 255
+
+
+def _clean_message_id(value: str) -> str:
+    """A sender-controlled Message-ID, made safe to log: no control characters, bounded."""
+    printable = "".join(ch for ch in value if ch.isprintable())
+    return printable.strip()[:MAX_AUDIT_MESSAGE_ID]
 
 
 class ImapConnectionManager:
@@ -501,6 +511,41 @@ class ImapConnectionManager:
                 # number. Map to UidStale guidance — §8 canonical message.
                 raise UidStale.for_folder(entry.name)
             return entry.name, body, (data or {}).get(b"FLAGS", ()), uidvalidity
+
+        return await self._call(op)
+
+    async def fetch_message_ids(
+        self, folder: str, uids: list[int], *, uidvalidity: int
+    ) -> dict[int, str | None]:
+        """RFC Message-IDs of *uids*, in one batched header fetch (audit trail only).
+
+        Read-only (SELECT readonly, BODY.PEEK of the Message-ID header only, so no body
+        is pulled and ``\\Seen`` is never set). Returns ``{}`` when the folder's UIDVALIDITY
+        is not the caller's, since the UIDs would then name other messages. A UID that is
+        gone or has no Message-ID maps to None.
+        """
+
+        def op(client: Any) -> dict[int, str | None]:
+            entry = self._resolve_sync(client, folder)
+            info = client.select_folder(entry.raw, readonly=True)
+            if _uidvalidity(info) != uidvalidity:
+                return {}
+            fetched: dict[int, dict[bytes, Any]] = (
+                client.fetch(uids, [b"BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]"]) if uids else {}
+            )
+            found: dict[int, str | None] = {}
+            for uid in uids:
+                data = fetched.get(uid, {})
+                raw = next(
+                    (v for k, v in data.items() if k.startswith(b"BODY[") and isinstance(v, bytes)),
+                    None,
+                )
+                value = None
+                if raw is not None:
+                    header = email.message_from_bytes(raw).get("Message-ID")
+                    value = _clean_message_id(str(header)) if header else None
+                found[uid] = value or None
+            return found
 
         return await self._call(op)
 
