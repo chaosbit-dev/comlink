@@ -376,6 +376,11 @@ class TestToolSurface:
             ),
             ("proton_delete_messages", {"uids": [1], "folder": "INBOX", "uidvalidity": 1}),
             (
+                "proton_label_messages",
+                {"uids": [1], "folder": "INBOX", "label": "news", "uidvalidity": 1},
+            ),
+            ("proton_unlabel_messages", {"uids": [1], "label": "news", "uidvalidity": 1}),
+            (
                 "proton_move_messages",
                 {
                     "uids": [1],

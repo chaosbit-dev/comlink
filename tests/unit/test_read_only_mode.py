@@ -32,6 +32,8 @@ READ_TOOLS = {
 WRITE_TOOLS = {
     "proton_move_messages",
     "proton_mark_messages",
+    "proton_label_messages",
+    "proton_unlabel_messages",
     "proton_delete_messages",
     "proton_create_folder",
     "proton_save_draft",

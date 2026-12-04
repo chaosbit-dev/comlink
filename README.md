@@ -236,10 +236,14 @@ have a specific reason, and keep the allowlist tight when you turn it on.
 - **The structural gate is the real defense.** Send is bounded by env flag → allowlist → confirm →
   rate limit. Deletes are soft: messages move to **Trash**, never EXPUNGE; deleting from Trash or
   Spam is refused (empty those from a Proton client).
+- **Labels apply and come off without moving mail.** `proton_label_messages` copies messages into
+  a label; `proton_unlabel_messages` takes UIDs from the label's own listing and removes the label.
+  Bridge only drops a label on an expunge, so unlabel is the one place Comlink expunges: a
+  `UID EXPUNGE` of that one UID, inside a label mailbox only, never a folder.
 - **Credentials.** Prefer `COMLINK_PASSWORD_COMMAND` (Keychain / Vaultwarden) over a static
   password. The password is never logged and is scrubbed from surfaced error text.
-- **Audit trail.** Every successful mutation (move, mark, delete, create folder, save draft, send,
-  send draft) appends one line to `COMLINK_AUDIT_LOG` (`~/.comlink/audit.jsonl` by default) with
+- **Audit trail.** Every successful mutation (move, mark, label, unlabel, delete, create folder,
+  save draft, send, send draft) appends one line to `COMLINK_AUDIT_LOG` (`~/.comlink/audit.jsonl` by default) with
   enough detail to reconstruct what an agent did. A refused or failed call writes nothing, and an
   audit-write failure never fails the call. No bodies or secrets are logged. `proton_audit_tail`
   (read-only, also available in read-only mode) returns recent entries: `since` (ISO 8601) and
@@ -252,7 +256,7 @@ have a specific reason, and keep the allowlist tight when you turn it on.
 
 ### UIDs and UIDVALIDITY go together
 
-`proton_list_messages` returns the folder's `uidvalidity`, and every message in list/search results and `proton_get_message` carries one. `proton_move_messages`, `proton_mark_messages` and `proton_delete_messages` require `uidvalidity` (of the source folder) alongside the UIDs and refuse the whole call, touching nothing, if it no longer matches. This stops a UID from a list taken before a Bridge resync from acting on a different message.
+`proton_list_messages` returns the folder's `uidvalidity`, and every message in list/search results and `proton_get_message` carries one. `proton_move_messages`, `proton_mark_messages`, `proton_delete_messages`, `proton_label_messages` and `proton_unlabel_messages` require `uidvalidity` (of the mailbox the UIDs came from) alongside the UIDs and refuse the whole call, touching nothing, if it no longer matches. This stops a UID from a list taken before a Bridge resync from acting on a different message.
 
 ---
 

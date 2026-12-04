@@ -904,6 +904,68 @@ async def mark_messages_impl(
     return payload
 
 
+async def label_messages_impl(
+    imap: ImapConnectionManager,
+    *,
+    uids: list[int],
+    folder: str,
+    label: str,
+    uidvalidity: int,
+    settings: ComlinkSettings | None = None,
+    address: str | None = None,
+) -> dict[str, Any]:
+    _require_uids(uids)
+    found = await _lookup_message_ids(imap, folder, uids, uidvalidity) if settings else None
+    result = await imap.label_messages(folder, label, uids, uidvalidity=uidvalidity)
+    failed = [item.uid for item in result.failed]
+    record_audit(
+        settings,
+        lambda: mutation_audit_entry(
+            "label",
+            result.folder,
+            result.succeeded,
+            failed,
+            transport=_transport(settings),
+            address=address,
+            message_ids=aligned_message_ids(found, [*result.succeeded, *failed]),
+            extra={"label": label},
+        ),
+    )
+    payload = result.model_dump()
+    payload["label"] = label
+    return payload
+
+
+async def unlabel_messages_impl(
+    imap: ImapConnectionManager,
+    *,
+    uids: list[int],
+    label: str,
+    uidvalidity: int,
+    settings: ComlinkSettings | None = None,
+    address: str | None = None,
+) -> dict[str, Any]:
+    _require_uids(uids)
+    found = await _lookup_message_ids(imap, label, uids, uidvalidity) if settings else None
+    result = await imap.unlabel_messages(label, uids, uidvalidity=uidvalidity)
+    failed = [item.uid for item in result.failed]
+    record_audit(
+        settings,
+        lambda: mutation_audit_entry(
+            "unlabel",
+            result.folder,
+            result.succeeded,
+            failed,
+            transport=_transport(settings),
+            address=address,
+            message_ids=aligned_message_ids(found, [*result.succeeded, *failed]),
+        ),
+    )
+    payload = result.model_dump()
+    payload["label"] = label
+    return payload
+
+
 async def delete_messages_impl(
     settings: ComlinkSettings,
     imap: ImapConnectionManager,
@@ -1927,7 +1989,7 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             """Move messages from one folder to another (max 50 UIDs per call).
 
             The destination must be a folder, not a label — "moving" into a label is
-            really applying it (use a Proton client). Returns per-UID success/failure
+            really applying it (use proton_label_messages). Returns per-UID success/failure
             so partial moves are visible. UIDs come from proton_list_messages /
             proton_search_messages and are only valid for the folder they were read from,
             under the `uidvalidity` returned with them: pass that `uidvalidity` (of
@@ -1978,6 +2040,72 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                         uids=uids,
                         folder=folder,
                         mark=mark,
+                        uidvalidity=uidvalidity,
+                        settings=settings,
+                        address=resolved if pool.multi else None,
+                    ),
+                )
+            )
+
+        @tool()
+        async def proton_label_messages(
+            uids: list[int],
+            folder: str,
+            label: str,
+            uidvalidity: int,
+            address: str | None = None,
+        ) -> str:
+            """Apply a label to messages without moving them (idempotent, max 50 UIDs).
+
+            The messages stay in `folder`; the label is added alongside it. `label` must
+            be a label (proton_list_folders shows each mailbox's kind); to file into a
+            folder use proton_move_messages. UIDs and `uidvalidity` (of `folder`) go
+            together, as returned by proton_list_messages / proton_search_messages; a
+            mismatch refuses the call and labels nothing. Returns per-UID success/failure.
+            """
+            resolved, imap = pool.resolve(address)
+            return _dump(
+                await on_resolved(
+                    pool,
+                    resolved,
+                    imap,
+                    lambda manager: label_messages_impl(
+                        manager,
+                        uids=uids,
+                        folder=folder,
+                        label=label,
+                        uidvalidity=uidvalidity,
+                        settings=settings,
+                        address=resolved if pool.multi else None,
+                    ),
+                )
+            )
+
+        @tool()
+        async def proton_unlabel_messages(
+            uids: list[int],
+            label: str,
+            uidvalidity: int,
+            address: str | None = None,
+        ) -> str:
+            """Remove a label from messages without moving them (idempotent, max 50 UIDs).
+
+            The UIDs are the label's own: list the label with
+            proton_list_messages(folder=<label>) and pass back those UIDs and that
+            `uidvalidity`, not the ones from the message's folder. The messages stay in
+            their folders; only the label comes off. `label` must be a label; folders and
+            system mailboxes are refused. Returns per-UID success/failure.
+            """
+            resolved, imap = pool.resolve(address)
+            return _dump(
+                await on_resolved(
+                    pool,
+                    resolved,
+                    imap,
+                    lambda manager: unlabel_messages_impl(
+                        manager,
+                        uids=uids,
+                        label=label,
                         uidvalidity=uidvalidity,
                         settings=settings,
                         address=resolved if pool.multi else None,
