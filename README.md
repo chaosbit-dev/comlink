@@ -111,7 +111,7 @@ logged. Mirrors `src/comlink/config.py`.
 | `COMLINK_ALLOW_SEND` | `false` | Master send gate. When `false`, `proton_send_message` and `proton_send_draft` are **not registered** — invisible to the client, not just refusing. |
 | `COMLINK_SEND_ALLOWLIST` | `""` | Comma-separated recipients. Exact address (`alice@chaosbit.dev`) or `*@domain` wildcard (`*@chaosbit.dev`). **Empty + send enabled = any recipient** (logged loudly at startup). |
 | `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window send rate limit. |
-| `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every mutation (move, mark, delete, create folder, save draft, send, send draft); read it with `proton_audit_tail`. |
+| `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every mutation (move, mark, label, unlabel, delete, create folder, save draft, send, send draft); read it with `proton_audit_tail`. |
 | `COMLINK_TRANSPORT` | `stdio` | `stdio` (Phase 1) or `streamable-http` (Phase 2, remote on Gonk behind Cloudflare Access). |
 | `COMLINK_HTTP_HOST` | `127.0.0.1` | Bind address for `streamable-http`. Use `0.0.0.0` in a container. Ignored for `stdio`. |
 | `COMLINK_HTTP_PORT` | `8000` | Bind port for `streamable-http`. Ignored for `stdio`. |

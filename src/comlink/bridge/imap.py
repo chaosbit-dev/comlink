@@ -859,19 +859,21 @@ class ImapConnectionManager:
                     continue
                 except (OSError, imaplib.IMAP4.abort) as exc:
                     self._drop()
-                    dropped = _not_attempted(redact(str(exc), self._secrets()))
+                    detail = redact(str(exc), self._secrets())
+                    dropped = _not_attempted(detail)
                     result.failed.append(
-                        UidResult(uid=uid, ok=False, error=redact(str(exc), self._secrets()))
+                        UidResult(uid=uid, ok=False, error=f"{detail}. {_FLAG_MAY_REMAIN}")
                     )
                     continue
                 try:
                     client.uid_expunge([uid])
                 except imaplib.IMAP4.error as exc:
-                    with contextlib.suppress(Exception):
+                    error = redact(str(exc), self._secrets())
+                    try:
                         client.remove_flags([uid], [DELETED_FLAG], silent=True)
-                    result.failed.append(
-                        UidResult(uid=uid, ok=False, error=redact(str(exc), self._secrets()))
-                    )
+                    except Exception:  # best-effort rollback; say so instead of failing
+                        error = f"{error}. {_FLAG_MAY_REMAIN}"
+                    result.failed.append(UidResult(uid=uid, ok=False, error=error))
                 except (OSError, imaplib.IMAP4.abort) as exc:
                     self._drop()
                     detail = redact(str(exc), self._secrets())
@@ -882,7 +884,7 @@ class ImapConnectionManager:
                             ok=False,
                             error=(
                                 f"Connection dropped before the label could be removed: {detail}. "
-                                "The message may still carry the label; list the label and retry."
+                                f"The message may still carry the label. {_FLAG_MAY_REMAIN}"
                             ),
                         )
                     )
@@ -1047,6 +1049,12 @@ class ImapConnectionManager:
             if lowered in (entry.name.lower(), entry.raw.lower()):
                 return entry
         raise FolderNotFound.for_name(name, [entry.name for entry in entries])
+
+
+_FLAG_MAY_REMAIN = (
+    "A \\Deleted flag may remain on this message's copy in the label; it does not touch "
+    "the message's folder. List the label and retry to finish removing it."
+)
 
 
 def _not_attempted(detail: str) -> str:

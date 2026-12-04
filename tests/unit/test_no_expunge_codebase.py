@@ -72,7 +72,7 @@ def test_uid_expunge_exists_only_in_unlabel_behind_its_fence() -> None:
     before = body.split(".uid_expunge(", 1)[0]
     # The fence: refuse anything that is not a label, require UIDPLUS, one UID per call.
     assert 'kind != "label"' in before
-    assert "UIDPLUS" in before
+    assert 'has_capability("UIDPLUS")' in before
     assert ".uid_expunge([uid])" in body
 
 

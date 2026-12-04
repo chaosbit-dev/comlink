@@ -10,6 +10,7 @@ Synthetic addresses and IDs only (the repository is public).
 
 from __future__ import annotations
 
+import imaplib
 import json
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ from comlink.server import (
 )
 
 from ..conftest import make_settings
-from .conftest import FakeBridgeState, make_manager
+from .conftest import FakeBridgeState, FakeIMAPClient, make_manager
 
 NEWS = "Labels/news"
 
@@ -177,6 +178,44 @@ class TestUnlabelMessages:
         # One STORE for UID 4, no replay of the batch, and nothing further on the dead client.
         assert bridge.added_flags == [([4], [DELETED_FLAG])]
         assert bridge.uid_expunges == []
+
+
+class TestSharedNamesAndLeftovers:
+    async def test_shared_clean_name_reaches_the_label_by_raw_name(
+        self, bridge: FakeBridgeState
+    ) -> None:
+        bridge.folders.insert(0, ((), "Folders/news"))
+        manager = make_manager()
+        with pytest.raises(InvalidTarget, match="Labels/<name>"):
+            await manager.label_messages("INBOX", "news", [1], uidvalidity=1)
+        with pytest.raises(InvalidTarget, match="Labels/<name>"):
+            await manager.unlabel_messages("news", [1], uidvalidity=1)
+        assert _writes(bridge) == NO_WRITES
+        await manager.label_messages("INBOX", NEWS, [1], uidvalidity=1)
+        await manager.unlabel_messages(NEWS, [2], uidvalidity=1)
+        assert bridge.copies == [([1], NEWS)]
+        assert bridge.uid_expunges == [(NEWS, [2])]
+
+    async def test_failed_rollback_says_the_flag_may_remain(
+        self, bridge: FakeBridgeState, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bridge.uid_expunge_error_text = {4: "EXPUNGE failed"}
+
+        def boom(
+            self: FakeIMAPClient, uids: list[int], flags: list[bytes], silent: bool = False
+        ) -> None:
+            raise imaplib.IMAP4.error("STORE failed")
+
+        monkeypatch.setattr(FakeIMAPClient, "remove_flags", boom)
+        result = await make_manager().unlabel_messages("news", [4], uidvalidity=1)
+        (failure,) = result.failed
+        assert failure.error is not None and "may remain" in failure.error
+
+    async def test_drop_says_the_flag_may_remain(self, bridge: FakeBridgeState) -> None:
+        bridge.drop_on_uid_expunge_uids = {4}
+        result = await make_manager().unlabel_messages("news", [4], uidvalidity=1)
+        (failure,) = result.failed
+        assert failure.error is not None and "may remain" in failure.error
 
 
 def _audit(path: Path) -> list[dict[str, Any]]:

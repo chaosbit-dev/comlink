@@ -235,7 +235,7 @@ class TestWriteSurface:
         ]
         # The label COPY sits behind a label-kind check and the Approved refusal.
         before_copy = label.split("client.copy(", 1)[0]
-        assert 'kind != "label"' in before_copy and "approved" in before_copy.lower()
+        assert 'kind != "label"' in before_copy and "is_approved_name(" in before_copy
         assert not re.search(r"(?<!\w)client\.(move|rename_folder|rename|subscribe_folder)\(", text)
         assert text.count("client.create_folder(") == 1  # create_mailbox: refuses Approved
         body = text.split("async def append_draft", 1)[1].split("def _resolve_in", 1)[0]

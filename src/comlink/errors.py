@@ -83,14 +83,16 @@ class InvalidTarget(ComlinkError):
     def label_target_not_label(cls, name: str) -> InvalidTarget:
         return cls(
             f"'{name}' is not a label, so it can't be applied as one. To file messages into "
-            "a folder use proton_move_messages; proton_list_folders shows each mailbox's kind."
+            "a folder use proton_move_messages; proton_list_folders shows each mailbox's kind. "
+            "If a folder and a label share this name, pass the label as 'Labels/<name>'."
         )
 
     @classmethod
     def unlabel_not_label(cls, name: str) -> InvalidTarget:
         return cls(
             f"'{name}' is not a label: proton_unlabel_messages only removes labels. Pass the "
-            "label's name and the UIDs from proton_list_messages(folder=<label>). To take a "
+            "label's name and the UIDs from proton_list_messages(folder=<label>). If a folder "
+            "and a label share this name, pass the label as 'Labels/<name>'. To take a "
             "message out of a folder, use proton_move_messages."
         )
 
