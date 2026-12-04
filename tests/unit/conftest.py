@@ -87,6 +87,14 @@ class FakeBridgeState:
     # When true, APPEND stores the message so it can be searched (by Message-ID), read
     # back and moved like a real mailbox would allow (draft-then-approve tests).
     stateful_append: bool = False
+    # Capabilities the server advertises (the live Bridge advertises UIDPLUS).
+    capabilities: set[str] = field(default_factory=lambda: {"IMAP4REV1", "UIDPLUS", "MOVE"})
+    # UID EXPUNGE recorder: (selected mailbox, uids) per call.
+    uid_expunges: list[tuple[str, list[int]]] = field(default_factory=list)
+    # UIDs whose UID EXPUNGE raises this IMAP error text.
+    uid_expunge_error_text: dict[int, str] = field(default_factory=dict)
+    # UIDs whose UID EXPUNGE raises OSError (connection drop between STORE and EXPUNGE).
+    drop_on_uid_expunge_uids: set[int] = field(default_factory=set)
 
 
 class FakeIMAPClient:
@@ -213,6 +221,20 @@ class FakeIMAPClient:
         # never be called; if production code ever invokes it, fail loudly.
         self.state.expunges += 1
         raise AssertionError("expunge() must never be called (no-EXPUNGE invariant)")
+
+    def has_capability(self, capability: str) -> bool:
+        return capability.upper() in self.state.capabilities
+
+    def uid_expunge(self, uids: list[int]) -> list[Any]:
+        assert self.selected is not None
+        if any(uid in self.state.drop_on_uid_expunge_uids for uid in uids):
+            raise OSError("connection dropped during UID EXPUNGE")
+        for uid in uids:
+            text = self.state.uid_expunge_error_text.get(uid)
+            if text is not None:
+                raise imaplib.IMAP4.error(text)
+        self.state.uid_expunges.append((self.selected, list(uids)))
+        return []
 
     def add_flags(self, uids: list[int], flags: list[bytes], silent: bool = False) -> None:
         assert self.selected is not None

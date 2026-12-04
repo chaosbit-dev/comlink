@@ -22,11 +22,8 @@ below is QA closeout + optional future work — no roadmap milestones remain.
       send in an hour → rate-limited.
 
 ## Optional / future (design-doc §12 open questions — not milestones)
-- [ ] **Audit → ntfy on send** (design Open Q4). Cheap given existing ntfy infra;
+- [ ] **Audit → ntfy on send** (design Open Q3). Cheap given existing ntfy infra;
       a worthwhile tripwire now that send is internet-exposed (push on every send).
-- [ ] **Labels (v1.1):** `proton_label_messages` / `proton_unlabel_messages`
-      (first confirm Bridge represents label application as IMAP COPY into
-      `Labels/<name>`).
 - [ ] **Attachment fetch (v2):** `proton_get_attachment(uid, folder, index, dest_dir)`
       with a size cap and dest restricted to `~/Downloads`.
 - [ ] **Dispatch convergence:** `agent@chaosbit.dev` as a second Comlink instance

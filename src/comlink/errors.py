@@ -76,8 +76,31 @@ class InvalidTarget(ComlinkError):
     def label_move(cls, name: str) -> InvalidTarget:
         return cls(
             f"'{name}' is a label, not a folder — messages can't be moved into labels. "
-            "Labels coexist with folders in Proton. Use proton_label_messages (v1.1) or "
-            "apply the label in a Proton client."
+            "Labels coexist with folders in Proton. Use proton_label_messages to apply it."
+        )
+
+    @classmethod
+    def label_target_not_label(cls, name: str) -> InvalidTarget:
+        return cls(
+            f"'{name}' is not a label, so it can't be applied as one. To file messages into "
+            "a folder use proton_move_messages; proton_list_folders shows each mailbox's kind. "
+            "If a folder and a label share this name, pass the label as 'Labels/<name>'."
+        )
+
+    @classmethod
+    def unlabel_not_label(cls, name: str) -> InvalidTarget:
+        return cls(
+            f"'{name}' is not a label: proton_unlabel_messages only removes labels. Pass the "
+            "label's name and the UIDs from proton_list_messages(folder=<label>). If a folder "
+            "and a label share this name, pass the label as 'Labels/<name>'. To take a "
+            "message out of a folder, use proton_move_messages."
+        )
+
+    @classmethod
+    def approved_label(cls) -> InvalidTarget:
+        return cls(
+            "Refusing to apply a label named 'Approved': that name is reserved for Brandon's "
+            "draft-approval signal. Pick a different label."
         )
 
     @classmethod

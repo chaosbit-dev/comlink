@@ -205,6 +205,8 @@ class TestWriteSurface:
     EXPECTED_WRITE_TOOLS: ClassVar[set[str]] = {
         "proton_move_messages",
         "proton_mark_messages",
+        "proton_label_messages",
+        "proton_unlabel_messages",
         "proton_delete_messages",
         "proton_create_folder",
         "proton_save_draft",
@@ -214,19 +216,26 @@ class TestWriteSurface:
 
     async def test_registered_write_tools_are_exactly_the_known_set(self) -> None:
         # Any new tool that can write must be added here deliberately, after checking it
-        # cannot copy, rename or append into Approved (there is no such tool today).
+        # cannot copy, rename or append into Approved. The label tools copy only into a
+        # mailbox resolved as a label (tests/unit/test_labels.py), never a folder.
         server = create_server(make_settings(allow_send=True))
         tools = await server.list_tools()
         write = {t.name for t in tools if not (t.annotations and t.annotations.read_only_hint)}
         assert write == self.EXPECTED_WRITE_TOOLS
         for name in write:
-            assert not re.search(r"copy|rename|append|label", name), name
+            assert not re.search(r"copy|rename|append", name), name
 
     def test_imap_writes_exist_only_where_audited(self) -> None:
         src = Path(ImapConnectionManager.__module__.replace(".", "/") + ".py")
         text = (Path(__file__).parents[2] / "src" / src).read_text()
         assert text.count("client.append(") == 1  # append_draft: Drafts only
-        assert text.count("client.copy(") == 1  # _copy_and_mark_deleted: move/delete
+        assert text.count("client.copy(") == 2  # _copy_and_mark_deleted + label_messages
+        label = text.split("async def label_messages", 1)[1].split("async def unlabel_messages", 1)[
+            0
+        ]
+        # The label COPY sits behind a label-kind check and the Approved refusal.
+        before_copy = label.split("client.copy(", 1)[0]
+        assert 'kind != "label"' in before_copy and "is_approved_name(" in before_copy
         assert not re.search(r"(?<!\w)client\.(move|rename_folder|rename|subscribe_folder)\(", text)
         assert text.count("client.create_folder(") == 1  # create_mailbox: refuses Approved
         body = text.split("async def append_draft", 1)[1].split("def _resolve_in", 1)[0]

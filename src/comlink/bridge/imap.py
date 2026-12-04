@@ -755,6 +755,145 @@ class ImapConnectionManager:
 
         return await self._call(op)
 
+    async def label_messages(
+        self, folder: str, label: str, uids: list[int], *, uidvalidity: int
+    ) -> BatchResult:
+        """Apply *label* to *uids* (read from *folder*) without moving them (§3.3).
+
+        Bridge applies a label on UID COPY into ``Labels/<name>``; the source copy is
+        left untouched, so the message stays in its folder. The target must resolve to
+        a label, which keeps every folder, ``Approved`` included, out of reach (§7.7).
+        Per-UID with the same truthfulness rules as a move: an absent UID fails alone,
+        and a connection drop is recorded, never replayed.
+        """
+
+        if is_approved_name(label):
+            raise InvalidTarget.approved_label()
+
+        def op(client: Any) -> BatchResult:
+            entries = self._list_entries_sync(client)
+            source_entry = self._resolve_in(entries, folder)
+            target = self._resolve_in(entries, label)
+            if target.kind != "label":
+                raise InvalidTarget.label_target_not_label(target.name)
+            if is_approved_name(target.name) or has_approved_segment(target.name):
+                raise InvalidTarget.approved_label()
+            info = client.select_folder(source_entry.raw, readonly=False)
+            self._check_uidvalidity(source_entry, info, uidvalidity)
+            result = BatchResult(folder=source_entry.name)
+            present = self._present_uids(client, uids)
+            for uid in uids:
+                if uid not in present:
+                    result.failed.append(
+                        UidResult(
+                            uid=uid, ok=False, error=str(UidStale.for_uid(uid, source_entry.name))
+                        )
+                    )
+                    continue
+                try:
+                    client.copy([uid], target.raw)
+                except imaplib.IMAP4.error as exc:
+                    result.failed.append(
+                        UidResult(uid=uid, ok=False, error=redact(str(exc), self._secrets()))
+                    )
+                except (OSError, imaplib.IMAP4.abort) as exc:
+                    self._drop()
+                    result.failed.append(
+                        UidResult(uid=uid, ok=False, error=redact(str(exc), self._secrets()))
+                    )
+                else:
+                    result.succeeded.append(uid)
+            return result
+
+        return await self._call(op)
+
+    async def unlabel_messages(
+        self, label: str, uids: list[int], *, uidvalidity: int
+    ) -> BatchResult:
+        """Remove *label* from *uids*, which are UIDs in the label's own mailbox (§3.3).
+
+        Bridge drops a label only when the message is expunged from the label mailbox;
+        a \\Deleted flag on its own changes nothing. This is the codebase's one expunge
+        (§7.3), fenced three ways, all checked before any write:
+
+        - the mailbox must resolve to a label, so a folder or system mailbox, where an
+          expunge would destroy mail, is refused;
+        - the server must advertise UIDPLUS, so the expunge names exactly the UIDs given
+          (a plain expunge would sweep every \\Deleted message in the mailbox);
+        - one UID per STORE + UID expunge pair, so a failure never strands a batch.
+
+        If the expunge fails, the \\Deleted flag is removed again and the UID reported
+        failed. A connection drop stops the batch: the rest are reported not attempted,
+        and nothing is replayed.
+        """
+
+        def op(client: Any) -> BatchResult:
+            entry = self._resolve_sync(client, label)
+            if entry.kind != "label":
+                raise InvalidTarget.unlabel_not_label(entry.name)
+            if not client.has_capability("UIDPLUS"):
+                raise ComlinkError(
+                    "Proton Mail Bridge does not advertise UIDPLUS, which removing a label "
+                    "needs. Nothing was changed; remove the label in a Proton client."
+                )
+            info = client.select_folder(entry.raw, readonly=False)
+            self._check_uidvalidity(entry, info, uidvalidity)
+            result = BatchResult(folder=entry.name)
+            present = self._present_uids(client, uids)
+            dropped: str | None = None
+            for uid in uids:
+                if dropped is not None:
+                    result.failed.append(UidResult(uid=uid, ok=False, error=dropped))
+                    continue
+                if uid not in present:
+                    result.failed.append(
+                        UidResult(uid=uid, ok=False, error=str(UidStale.for_uid(uid, entry.name)))
+                    )
+                    continue
+                try:
+                    client.add_flags([uid], [DELETED_FLAG], silent=True)
+                except imaplib.IMAP4.error as exc:
+                    result.failed.append(
+                        UidResult(uid=uid, ok=False, error=redact(str(exc), self._secrets()))
+                    )
+                    continue
+                except (OSError, imaplib.IMAP4.abort) as exc:
+                    self._drop()
+                    detail = redact(str(exc), self._secrets())
+                    dropped = _not_attempted(detail)
+                    result.failed.append(
+                        UidResult(uid=uid, ok=False, error=f"{detail}. {_FLAG_MAY_REMAIN}")
+                    )
+                    continue
+                try:
+                    client.uid_expunge([uid])
+                except imaplib.IMAP4.error as exc:
+                    error = redact(str(exc), self._secrets())
+                    try:
+                        client.remove_flags([uid], [DELETED_FLAG], silent=True)
+                    except Exception:  # best-effort rollback; say so instead of failing
+                        error = f"{error}. {_FLAG_MAY_REMAIN}"
+                    result.failed.append(UidResult(uid=uid, ok=False, error=error))
+                except (OSError, imaplib.IMAP4.abort) as exc:
+                    self._drop()
+                    detail = redact(str(exc), self._secrets())
+                    dropped = _not_attempted(detail)
+                    result.failed.append(
+                        UidResult(
+                            uid=uid,
+                            ok=False,
+                            error=(
+                                f"Connection dropped before the label could be removed: {detail}. "
+                                f"The message may still carry the label. {_FLAG_MAY_REMAIN}"
+                            ),
+                        )
+                    )
+                else:
+                    result.succeeded.append(uid)
+            return result
+
+        return await self._call(op)
+
     async def move_to_trash(self, folder: str, uids: list[int], *, uidvalidity: int) -> BatchResult:
         """Delete = move to Trash (§7.3). Refuses to delete from Trash or Spam."""
 
@@ -910,6 +1049,16 @@ class ImapConnectionManager:
             if lowered in (entry.name.lower(), entry.raw.lower()):
                 return entry
         raise FolderNotFound.for_name(name, [entry.name for entry in entries])
+
+
+_FLAG_MAY_REMAIN = (
+    "A \\Deleted flag may remain on this message's copy in the label; it does not touch "
+    "the message's folder. List the label and retry to finish removing it."
+)
+
+
+def _not_attempted(detail: str) -> str:
+    return f"Not attempted: the connection dropped earlier in this call ({detail}). Retry it."
 
 
 def _flag_text(flag: object) -> str:
