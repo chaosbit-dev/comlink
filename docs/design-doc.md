@@ -162,11 +162,13 @@ All tools return JSON strings. All list-returning tools paginate (`limit` defaul
 Returns all mailboxes with clean name, `kind` (folder/label/system), message count, unread count.
 
 **`proton_list_messages`** — `readOnly`
-Params: `folder` (default `INBOX`), `unread_only`, `since` (ISO date), `limit`, `offset`.
-Returns envelope summaries newest-first: `uid`, `folder`, `from`, `to`, `subject`, `date`, `flags` (read/flagged/answered), `has_attachments`, `size`.
+Params: `folder` (default `INBOX`), `unread_only`, `since` (ISO date), `limit`, `offset`, `include_labels` (default false).
+Returns envelope summaries newest-first: `uid`, `folder`, `from`, `to`, `subject`, `date`, `flags` (read/flagged/answered), `has_attachments`, `size`, `labels`.
+
+`labels` is `null` when `include_labels` is false (or the page could not be resolved, e.g. a stale `UIDVALIDITY`), and a list of clean label names (no `Labels/` prefix, possibly `[]`) when it is true. Listing `All Mail` with `include_labels` also replaces `folder` with the message's real folder (kept as `All Mail` if none is found). Bridge has no `X-GM-LABELS`, so labels are resolved per page, read-only, in one locked call: `FETCH BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]` for the page's UIDs, then in every non-empty `Labels/*` mailbox (and, for the All Mail real folder, every real folder and system mailbox but All Mail) one `SEARCH` OR-chaining `HEADER X-Pm-Internal-Id <id>` (at most 50 ids per search) and a header `FETCH` of the hits. The join is on `X-Pm-Internal-Id` only, never UID or Message-ID; a copy without the header resolves to `labels: []` and keeps its `folder`. Cost is about 0.16 s per mailbox scanned, so it is opt-in. Label and folder names are untrusted data.
 
 **`proton_search_messages`** — `readOnly`
-Params: `query` (free text → IMAP `TEXT`), optional structured filters: `from_`, `to`, `subject`, `since`, `before`, `unread_only`, `flagged_only`, `folder` (default: all real folders, **excluding All Mail**).
+Params: `query` (free text → IMAP `TEXT`), optional structured filters: `from_`, `to`, `subject`, `since`, `before`, `unread_only`, `flagged_only`, `folder` (default: all real folders, **excluding All Mail**), `include_labels` (default false; adds `labels` per hit as for `proton_list_messages`, `folder` is already the real one).
 Returns same envelope summaries + `folder` per hit. Searches folders sequentially; caps total results.
 
 **`proton_get_message`** — `readOnly`

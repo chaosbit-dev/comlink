@@ -464,7 +464,10 @@ class ImapConnectionManager:
                 is_label = entry.kind == "label"
                 if not is_label and not (
                     real_folders
-                    and (entry.kind == "folder" or (entry.kind == "system" and entry.name != ALL_MAIL))
+                    and (
+                        entry.kind == "folder"
+                        or (entry.kind == "system" and entry.name != ALL_MAIL)
+                    )
                 ):
                     continue
                 try:
