@@ -109,7 +109,10 @@ class Placement:
     """Where a message's other copies live: its labels and (optionally) its real folder."""
 
     labels: list[str]
+    # The real folder and this copy's UID and UIDVALIDITY there (UIDs are per mailbox).
     folder: str | None = None
+    folder_uid: int | None = None
+    folder_uidvalidity: int | None = None
 
 
 def or_chain_criteria(ids: list[str]) -> list[Any]:
@@ -461,7 +464,7 @@ class ImapConnectionManager:
             if not wanted:
                 return result
             label_hits: dict[str, list[str]] = {}
-            folder_hits: dict[str, str] = {}
+            folder_hits: dict[str, tuple[str, int, int]] = {}
             for entry in entries:
                 is_label = entry.kind == "label"
                 if not is_label and not (
@@ -477,7 +480,7 @@ class ImapConnectionManager:
                         status = client.folder_status(entry.raw, [b"MESSAGES"])
                         if int(status.get(b"MESSAGES", 0)) <= 0:
                             continue
-                    client.select_folder(entry.raw, readonly=True)
+                    validity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
                     hits: list[int] = []
                     for start in range(0, len(wanted), MAX_OR_CHAIN):
                         chunk = wanted[start : start + MAX_OR_CHAIN]
@@ -485,14 +488,19 @@ class ImapConnectionManager:
                     hit_ids = _pm_ids(client.fetch(hits, [PM_ID_FETCH_KEY]) if hits else {})
                 except imaplib.IMAP4.error:
                     continue
-                for pm_id in set(hit_ids.values()):
+                for uid, pm_id in sorted(hit_ids.items()):
                     if is_label:
-                        label_hits.setdefault(pm_id, []).append(entry.name)
+                        if entry.name not in label_hits.setdefault(pm_id, []):
+                            label_hits[pm_id].append(entry.name)
                     else:
-                        folder_hits.setdefault(pm_id, entry.name)
+                        folder_hits.setdefault(pm_id, (entry.name, uid, validity))
             for key, pm_id in sources.items():
+                found = folder_hits.get(pm_id)
                 result[key] = Placement(
-                    labels=label_hits.get(pm_id, []), folder=folder_hits.get(pm_id)
+                    labels=label_hits.get(pm_id, []),
+                    folder=found[0] if found else None,
+                    folder_uid=found[1] if found else None,
+                    folder_uidvalidity=found[2] if found else None,
                 )
             return result
 

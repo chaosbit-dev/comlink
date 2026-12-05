@@ -83,10 +83,22 @@ class TestListAllMail:
         populate(bridge)
         out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
         msgs = by_uid(out)
-        assert msgs[10]["labels"] == ["news", "work"] and msgs[10]["folder"] == "INBOX"
-        assert msgs[11]["labels"] == ["work"] and msgs[11]["folder"] == "receipts"
-        assert msgs[12]["labels"] == [] and msgs[12]["folder"] == "INBOX"
+        assert msgs[5]["labels"] == ["news", "work"] and msgs[5]["folder"] == "INBOX"
+        assert msgs[7]["labels"] == ["work"] and msgs[7]["folder"] == "receipts"
+        assert msgs[6]["labels"] == [] and msgs[6]["folder"] == "INBOX"
         assert_read_only(bridge)
+
+    async def test_real_folder_comes_with_its_own_uid_and_uidvalidity(
+        self, bridge: FakeBridgeState
+    ) -> None:
+        populate(bridge)
+        bridge.uidvalidity.update({"All Mail": 7, "INBOX": 8, "Folders/receipts": 9})
+        out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
+        triples = {(m["folder"], m["uid"], m["uidvalidity"]) for m in out["messages"]}
+        assert ("INBOX", 5, 8) in triples  # P1
+        assert ("receipts", 7, 9) in triples  # P2
+        assert ("INBOX", 6, 8) in triples  # P3
+        assert ("All Mail", 13, 7) in triples  # no header: unchanged
 
     async def test_missing_header_gets_no_resolution(self, bridge: FakeBridgeState) -> None:
         populate(bridge)
@@ -112,7 +124,7 @@ class TestListAllMail:
         populate(bridge)
         bridge.search_error_mailboxes = {"Labels/news"}
         out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
-        assert by_uid(out)[10]["labels"] == ["work"]
+        assert by_uid(out)[5]["labels"] == ["work"]
 
     async def test_failing_select_is_skipped(self, bridge: FakeBridgeState) -> None:
         populate(bridge)
@@ -126,7 +138,7 @@ class TestListAllMail:
         bridge.folders.insert(0, ((), "Starred"))
         bridge.pm_ids[("Starred", 1)] = "P1"
         out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
-        assert by_uid(out)[10]["folder"] == "INBOX"
+        assert by_uid(out)[5]["folder"] == "INBOX"
         selected = [name for client in bridge.clients for name, _ in client.selects]
         assert "Starred" not in selected
 
@@ -234,10 +246,10 @@ class TestFanOut:
             settings, pool, folder="All Mail", include_labels=True
         )
         labels = {(m["address"], m["uid"]): m["labels"] for m in out["messages"]}
-        assert labels[(ADDRS[0], 10)] == ["news", "work"]
-        assert labels[(ADDRS[1], 10)] == ["work"]
+        assert labels[(ADDRS[0], 5)] == ["news", "work"]
+        assert labels[(ADDRS[1], 5)] == ["work"]
         folders = {(m["address"], m["uid"]): m["folder"] for m in out["messages"]}
-        assert folders[(ADDRS[0], 11)] == "receipts"
+        assert folders[(ADDRS[0], 7)] == "receipts"
         assert out["errors"] == []
 
     async def test_fanout_default_is_null(self) -> None:
