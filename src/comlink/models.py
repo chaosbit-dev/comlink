@@ -43,6 +43,10 @@ class MessageSummary(ComlinkModel):
     flags: MessageFlags = Field(default_factory=MessageFlags)
     has_attachments: bool = False
     size: int = 0
+    # None: not requested (include_labels false, wait_for_message), or requested but
+    # unresolved (stale UIDVALIDITY, or that address failed in a fan-out).
+    # []: requested, and the message carries no labels. A list: its labels.
+    labels: list[str] | None = None
 
 
 class AttachmentInfo(ComlinkModel):

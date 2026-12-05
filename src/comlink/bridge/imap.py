@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import email
 import imaplib
+import re
 import ssl
 import unicodedata
 from collections.abc import Callable
@@ -51,6 +52,18 @@ SPAM = "Spam"
 # System mailboxes that proton_delete_messages refuses to delete *from* (§7.3):
 # delete already means "move to Trash", so these have no safe further destination.
 PROTECTED_FROM_DELETE = frozenset({TRASH, SPAM})
+
+PM_ID_FETCH_KEY = b"BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]"
+PM_ID_HEADER = "X-Pm-Internal-Id"
+# Proton's id alphabet (base64url plus '='). The header is sender-controllable and
+# imapclient sends a value without a space, quote or backslash as a bare atom, so anything
+# outside this ("abc)", "x{5}") could break or stall the OR-chained SEARCH. A value
+# that does not match is treated exactly like a missing header.
+PM_ID_PATTERN = re.compile(r"[A-Za-z0-9_=-]{1,200}")
+# System mailboxes that are views over other mail, never a message's real folder.
+VIRTUAL_MAILBOXES = frozenset({ALL_MAIL, "Starred"})
+# Verified live (2026-12-05 spike): one OR-chained SEARCH of 50 ids. Larger is untested.
+MAX_OR_CHAIN = 50
 
 SUMMARY_FETCH_KEYS = [b"ENVELOPE", b"FLAGS", b"RFC822.SIZE", b"BODYSTRUCTURE"]
 
@@ -95,6 +108,44 @@ def has_approved_segment(name: str) -> bool:
     """
     segments = [seg.strip().casefold() for seg in unicodedata.normalize("NFKC", name).split("/")]
     return APPROVED.casefold() in segments
+
+
+@dataclass(slots=True)
+class Placement:
+    """Where a message's other copies live: its labels and (optionally) its real folder."""
+
+    labels: list[str]
+    # The real folder and this copy's UID and UIDVALIDITY there (UIDs are per mailbox).
+    folder: str | None = None
+    folder_uid: int | None = None
+    folder_uidvalidity: int | None = None
+
+
+def or_chain_criteria(ids: list[str]) -> list[Any]:
+    """SEARCH criteria matching any of *ids* by X-Pm-Internal-Id (prefix OR, built iteratively)."""
+    terms = [["HEADER", PM_ID_HEADER, value] for value in ids]
+    criteria: list[Any] = []
+    for term in terms[:-1]:
+        criteria.append("OR")
+        criteria.extend(term)
+    criteria.extend(terms[-1])
+    return criteria
+
+
+def _pm_ids(fetched: dict[int, dict[bytes, Any]]) -> dict[int, str]:
+    """UID → X-Pm-Internal-Id from a BODY.PEEK header fetch; UIDs without one are omitted."""
+    found: dict[int, str] = {}
+    for uid, data in fetched.items():
+        raw = next(
+            (v for k, v in data.items() if k.startswith(b"BODY[") and isinstance(v, bytes)), None
+        )
+        if raw is None:
+            continue
+        header = email.message_from_bytes(raw).get(PM_ID_HEADER)
+        value = str(header).strip() if header is not None else ""
+        if PM_ID_PATTERN.fullmatch(value):
+            found[uid] = value
+    return found
 
 
 def _uidvalidity(select_info: Any) -> int:
@@ -378,6 +429,93 @@ class ImapConnectionManager:
             )
             page = [(uid, fetched.get(uid, {})) for uid in page_uids]
             return entry.name, total, page, uidvalidity
+
+        return await self._call(op)
+
+    async def resolve_placements(
+        self, items: list[tuple[str, int, int]], *, real_folders: bool
+    ) -> dict[tuple[str, int], Placement]:
+        """Resolve labels (and optionally the real folder) of a page of messages. Read-only.
+
+        *items* are (clean folder name, uid, uidvalidity) as returned with the summaries.
+        Per source folder: SELECT readonly, FETCH BODY.PEEK of X-PM-INTERNAL-ID for the
+        UIDs, then in every non-empty label mailbox (and, with *real_folders*, every real
+        folder and system mailbox but All Mail) one OR-chained SEARCH per chunk of ids and
+        a header FETCH of the hits. The join is on X-Pm-Internal-Id only. A source folder
+        whose UIDVALIDITY is not the caller's is left out of the result, never guessed.
+        A message with no X-Pm-Internal-Id, or one outside Proton's id alphabet
+        (PM_ID_PATTERN), resolves to no labels and no folder; an id found on more than
+        one real-folder copy resolves to no folder.
+        """
+
+        def op(client: Any) -> dict[tuple[str, int], Placement]:
+            entries = self._list_entries_sync(client)
+            by_folder: dict[str, dict[int, int]] = {}
+            for name, uid, validity in items:
+                by_folder.setdefault(name, {})[uid] = validity
+            result: dict[tuple[str, int], Placement] = {}
+            sources: dict[tuple[str, int], str] = {}
+            for name, uids in by_folder.items():
+                entry = self._resolve_in(entries, name)
+                info = client.select_folder(entry.raw, readonly=True)
+                current = _uidvalidity(info)
+                valid = sorted(uid for uid, validity in uids.items() if validity == current)
+                fetched: dict[int, dict[bytes, Any]] = (
+                    client.fetch(valid, [PM_ID_FETCH_KEY]) if valid else {}
+                )
+                ids = _pm_ids(fetched)
+                for uid in valid:
+                    result[(name, uid)] = Placement(labels=[])
+                    if uid in ids:
+                        sources[(name, uid)] = ids[uid]
+            wanted = sorted(set(sources.values()))
+            if not wanted:
+                return result
+            label_hits: dict[str, list[str]] = {}
+            folder_hits: dict[str, tuple[str, int, int]] = {}
+            # Ids seen on more than one real-folder copy (a forged duplicate header):
+            # which copy is "the" message is unknowable, so none is reported.
+            ambiguous: set[str] = set()
+            for entry in entries:
+                is_label = entry.kind == "label"
+                if not is_label and not (
+                    real_folders
+                    and (
+                        entry.kind == "folder"
+                        or (entry.kind == "system" and entry.name not in VIRTUAL_MAILBOXES)
+                    )
+                ):
+                    continue
+                try:
+                    if is_label:
+                        status = client.folder_status(entry.raw, [b"MESSAGES"])
+                        if int(status.get(b"MESSAGES", 0)) <= 0:
+                            continue
+                    validity = _uidvalidity(client.select_folder(entry.raw, readonly=True))
+                    hits: list[int] = []
+                    for start in range(0, len(wanted), MAX_OR_CHAIN):
+                        chunk = wanted[start : start + MAX_OR_CHAIN]
+                        hits.extend(client.search(or_chain_criteria(chunk)))
+                    hit_ids = _pm_ids(client.fetch(hits, [PM_ID_FETCH_KEY]) if hits else {})
+                except imaplib.IMAP4.error:
+                    continue
+                for uid, pm_id in sorted(hit_ids.items()):
+                    if is_label:
+                        if entry.name not in label_hits.setdefault(pm_id, []):
+                            label_hits[pm_id].append(entry.name)
+                    else:
+                        hit = (entry.name, uid, validity)
+                        if folder_hits.setdefault(pm_id, hit) != hit:
+                            ambiguous.add(pm_id)
+            for key, pm_id in sources.items():
+                found = None if pm_id in ambiguous else folder_hits.get(pm_id)
+                result[key] = Placement(
+                    labels=label_hits.get(pm_id, []),
+                    folder=found[0] if found else None,
+                    folder_uid=found[1] if found else None,
+                    folder_uidvalidity=found[2] if found else None,
+                )
+            return result
 
         return await self._call(op)
 
