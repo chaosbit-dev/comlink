@@ -114,6 +114,39 @@ class TestListAllMail:
         out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
         assert by_uid(out)[10]["labels"] == ["work"]
 
+    async def test_failing_select_is_skipped(self, bridge: FakeBridgeState) -> None:
+        populate(bridge)
+        bridge.select_error_mailboxes = {"Labels/news", "INBOX"}
+        out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
+        assert by_uid(out)[10]["labels"] == ["work"]
+        assert by_uid(out)[10]["folder"] == "All Mail"
+
+    async def test_starred_is_never_the_real_folder(self, bridge: FakeBridgeState) -> None:
+        populate(bridge)
+        bridge.folders.insert(0, ((), "Starred"))
+        bridge.pm_ids[("Starred", 1)] = "P1"
+        out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
+        assert by_uid(out)[10]["folder"] == "INBOX"
+        selected = [name for client in bridge.clients for name, _ in client.selects]
+        assert "Starred" not in selected
+
+    async def test_stale_uidvalidity_leaves_labels_null_in_tool_output(
+        self, bridge: FakeBridgeState
+    ) -> None:
+        populate(bridge)
+        manager = make_manager()
+        original = manager.fetch_summary_page
+
+        async def fetch_then_go_stale(*args: Any, **kwargs: Any) -> Any:
+            page = await original(*args, **kwargs)
+            bridge.uidvalidity["All Mail"] = 99
+            return page
+
+        manager.fetch_summary_page = fetch_then_go_stale  # type: ignore[method-assign]
+        out = await list_messages_impl(manager, folder="All Mail", include_labels=True)
+        assert out["messages"]
+        assert all(m["labels"] is None and m["folder"] == "All Mail" for m in out["messages"])
+
     async def test_stale_uidvalidity_resolves_nothing(self, bridge: FakeBridgeState) -> None:
         populate(bridge)
         manager = make_manager()

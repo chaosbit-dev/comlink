@@ -99,6 +99,8 @@ class FakeBridgeState:
     pm_ids: dict[tuple[str, int], str] = field(default_factory=dict)
     # Raw mailboxes whose SEARCH raises an IMAP error.
     search_error_mailboxes: set[str] = field(default_factory=set)
+    # Raw mailboxes whose SELECT raises an IMAP error.
+    select_error_mailboxes: set[str] = field(default_factory=set)
 
 
 class FakeIMAPClient:
@@ -133,6 +135,8 @@ class FakeIMAPClient:
 
     def select_folder(self, name: str, readonly: bool = False) -> dict[bytes, Any]:
         self._maybe_drop()
+        if name in self.state.select_error_mailboxes:
+            raise imaplib.IMAP4.error("SELECT failed")
         self.selected = name
         self.selects.append((name, readonly))
         return {b"UIDVALIDITY": self.state.uidvalidity.get(name, 1)}

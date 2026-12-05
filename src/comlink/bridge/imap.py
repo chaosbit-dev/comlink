@@ -54,6 +54,8 @@ PROTECTED_FROM_DELETE = frozenset({TRASH, SPAM})
 
 PM_ID_FETCH_KEY = b"BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]"
 PM_ID_HEADER = "X-Pm-Internal-Id"
+# System mailboxes that are views over other mail, never a message's real folder.
+VIRTUAL_MAILBOXES = frozenset({ALL_MAIL, "Starred"})
 # Verified live (2026-12-05 spike): one OR-chained SEARCH of 50 ids. Larger is untested.
 MAX_OR_CHAIN = 50
 
@@ -466,7 +468,7 @@ class ImapConnectionManager:
                     real_folders
                     and (
                         entry.kind == "folder"
-                        or (entry.kind == "system" and entry.name != ALL_MAIL)
+                        or (entry.kind == "system" and entry.name not in VIRTUAL_MAILBOXES)
                     )
                 ):
                     continue
