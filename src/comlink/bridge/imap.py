@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import email
 import imaplib
+import re
 import ssl
 import unicodedata
 from collections.abc import Callable
@@ -54,6 +55,11 @@ PROTECTED_FROM_DELETE = frozenset({TRASH, SPAM})
 
 PM_ID_FETCH_KEY = b"BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]"
 PM_ID_HEADER = "X-Pm-Internal-Id"
+# Proton's id alphabet (base64url plus '='). The header is sender-controllable and
+# imapclient sends a value without a space, quote or backslash as a bare atom, so anything
+# outside this ("abc)", "x{5}") could break or stall the OR-chained SEARCH. A value
+# that does not match is treated exactly like a missing header.
+PM_ID_PATTERN = re.compile(r"[A-Za-z0-9_=-]{1,200}")
 # System mailboxes that are views over other mail, never a message's real folder.
 VIRTUAL_MAILBOXES = frozenset({ALL_MAIL, "Starred"})
 # Verified live (2026-12-05 spike): one OR-chained SEARCH of 50 ids. Larger is untested.
@@ -136,8 +142,8 @@ def _pm_ids(fetched: dict[int, dict[bytes, Any]]) -> dict[int, str]:
         if raw is None:
             continue
         header = email.message_from_bytes(raw).get(PM_ID_HEADER)
-        value = _clean_message_id(str(header)) if header else ""
-        if value:
+        value = str(header).strip() if header is not None else ""
+        if PM_ID_PATTERN.fullmatch(value):
             found[uid] = value
     return found
 
@@ -437,7 +443,9 @@ class ImapConnectionManager:
         folder and system mailbox but All Mail) one OR-chained SEARCH per chunk of ids and
         a header FETCH of the hits. The join is on X-Pm-Internal-Id only. A source folder
         whose UIDVALIDITY is not the caller's is left out of the result, never guessed.
-        A message with no X-Pm-Internal-Id resolves to no labels and no folder.
+        A message with no X-Pm-Internal-Id, or one outside Proton's id alphabet
+        (PM_ID_PATTERN), resolves to no labels and no folder; an id found on more than
+        one real-folder copy resolves to no folder.
         """
 
         def op(client: Any) -> dict[tuple[str, int], Placement]:
@@ -465,6 +473,9 @@ class ImapConnectionManager:
                 return result
             label_hits: dict[str, list[str]] = {}
             folder_hits: dict[str, tuple[str, int, int]] = {}
+            # Ids seen on more than one real-folder copy (a forged duplicate header):
+            # which copy is "the" message is unknowable, so none is reported.
+            ambiguous: set[str] = set()
             for entry in entries:
                 is_label = entry.kind == "label"
                 if not is_label and not (
@@ -493,9 +504,11 @@ class ImapConnectionManager:
                         if entry.name not in label_hits.setdefault(pm_id, []):
                             label_hits[pm_id].append(entry.name)
                     else:
-                        folder_hits.setdefault(pm_id, (entry.name, uid, validity))
+                        hit = (entry.name, uid, validity)
+                        if folder_hits.setdefault(pm_id, hit) != hit:
+                            ambiguous.add(pm_id)
             for key, pm_id in sources.items():
-                found = folder_hits.get(pm_id)
+                found = None if pm_id in ambiguous else folder_hits.get(pm_id)
                 result[key] = Placement(
                     labels=label_hits.get(pm_id, []),
                     folder=found[0] if found else None,

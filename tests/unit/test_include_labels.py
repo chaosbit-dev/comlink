@@ -170,6 +170,69 @@ class TestListAllMail:
         assert placements == {}
 
 
+HOSTILE_IDS = ["abc)", "x{5}", "a b", '"q"', "", "a" * 201]
+
+
+class TestHostileIds:
+    """X-Pm-Internal-Id is sender-controllable: only Proton's id alphabet reaches SEARCH."""
+
+    def seed(self, bridge: FakeBridgeState) -> dict[int, str]:
+        populate(bridge)
+        hostile = {20 + i: value for i, value in enumerate(HOSTILE_IDS)}
+        for uid, value in hostile.items():
+            bridge.pm_ids[("All Mail", uid)] = value
+            # A real-folder and a label copy carry the same value, so a value that
+            # slipped through would visibly resolve.
+            bridge.pm_ids[("INBOX", 40 + uid)] = value
+            bridge.pm_ids[("Labels/news", 40 + uid)] = value
+        bridge.search_uids["All Mail"] = [10, 11, 12, 13, *hostile]
+        return hostile
+
+    async def test_hostile_ids_never_reach_search(self, bridge: FakeBridgeState) -> None:
+        hostile = self.seed(bridge)
+        out = await list_messages_impl(
+            make_manager(), folder="All Mail", limit=100, include_labels=True
+        )
+        searched = [
+            s[i + 2]
+            for s in bridge.searches
+            if "X-Pm-Internal-Id" in s
+            for i, token in enumerate(s)
+            if token == "HEADER" and s[i + 1] == "X-Pm-Internal-Id"
+        ]
+        assert searched and set(searched) == {"P1", "P2", "P3"}
+        msgs = by_uid(out)
+        for uid in hostile:
+            # Exactly like a missing header: no labels, folder and uid unchanged.
+            assert msgs[uid]["labels"] == [] and msgs[uid]["folder"] == "All Mail"
+        # The rest of the chunk still resolves.
+        assert msgs[5]["labels"] == ["news", "work"] and msgs[5]["folder"] == "INBOX"
+        assert msgs[7]["labels"] == ["work"] and msgs[7]["folder"] == "receipts"
+        assert msgs[6]["folder"] == "INBOX"
+        assert_read_only(bridge)
+
+    async def test_longest_valid_id_resolves(self, bridge: FakeBridgeState) -> None:
+        populate(bridge)
+        longest = "Az09_-=" + "b" * 193
+        assert len(longest) == 200
+        bridge.pm_ids[("All Mail", 30)] = longest
+        bridge.pm_ids[("Folders/receipts", 31)] = longest
+        bridge.search_uids["All Mail"] = [10, 11, 12, 13, 30]
+        out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
+        assert by_uid(out)[31]["folder"] == "receipts"
+
+
+class TestDuplicateIds:
+    async def test_id_in_two_real_folders_gets_no_folder(self, bridge: FakeBridgeState) -> None:
+        populate(bridge)
+        # A forged copy of P1 in a second real folder: neither copy can be picked.
+        bridge.pm_ids[("Folders/receipts", 8)] = "P1"
+        out = await list_messages_impl(make_manager(), folder="All Mail", include_labels=True)
+        msgs = by_uid(out)
+        assert msgs[10]["folder"] == "All Mail" and msgs[10]["labels"] == ["news", "work"]
+        assert msgs[7]["folder"] == "receipts" and msgs[6]["folder"] == "INBOX"
+
+
 class TestOtherFolders:
     async def test_other_folder_gets_labels_only(self, bridge: FakeBridgeState) -> None:
         populate(bridge)
