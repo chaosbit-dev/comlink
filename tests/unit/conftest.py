@@ -95,6 +95,12 @@ class FakeBridgeState:
     uid_expunge_error_text: dict[int, str] = field(default_factory=dict)
     # UIDs whose UID EXPUNGE raises OSError (connection drop between STORE and EXPUNGE).
     drop_on_uid_expunge_uids: set[int] = field(default_factory=set)
+    # (raw mailbox, uid) → X-Pm-Internal-Id of that copy (absent: the copy has no header).
+    pm_ids: dict[tuple[str, int], str] = field(default_factory=dict)
+    # Raw mailboxes whose SEARCH raises an IMAP error.
+    search_error_mailboxes: set[str] = field(default_factory=set)
+    # Raw mailboxes whose SELECT raises an IMAP error.
+    select_error_mailboxes: set[str] = field(default_factory=set)
 
 
 class FakeIMAPClient:
@@ -129,6 +135,8 @@ class FakeIMAPClient:
 
     def select_folder(self, name: str, readonly: bool = False) -> dict[bytes, Any]:
         self._maybe_drop()
+        if name in self.state.select_error_mailboxes:
+            raise imaplib.IMAP4.error("SELECT failed")
         self.selected = name
         self.selects.append((name, readonly))
         return {b"UIDVALIDITY": self.state.uidvalidity.get(name, 1)}
@@ -136,6 +144,20 @@ class FakeIMAPClient:
     def search(self, criteria: list[Any]) -> list[int]:
         assert self.selected is not None
         self.state.searches.append(list(criteria))
+        if self.selected in self.state.search_error_mailboxes:
+            raise imaplib.IMAP4.error("SEARCH failed")
+        if "X-Pm-Internal-Id" in criteria:
+            # Prefix OR chain of HEADER X-Pm-Internal-Id <id> terms.
+            wanted = {
+                criteria[i + 2]
+                for i, token in enumerate(criteria)
+                if token == "HEADER" and criteria[i + 1] == "X-Pm-Internal-Id"
+            }
+            return sorted(
+                uid
+                for (mailbox, uid), pm_id in self.state.pm_ids.items()
+                if mailbox == self.selected and pm_id in wanted
+            )
         if len(criteria) == 3 and criteria[0] == "HEADER" and criteria[1] == "Message-ID":
             return list(self.state.message_id_uids.get(criteria[2], []))
         return list(self.state.search_uids.get(self.selected, []))
@@ -189,6 +211,12 @@ class FakeIMAPClient:
                     result[uid] = {
                         b"BODY[HEADER.FIELDS (MESSAGE-ID)]": b"\r\n".join(found) + b"\r\n\r\n"
                     }
+            elif b"BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]" in keys:
+                pm_id = self.state.pm_ids.get((self.selected, uid))
+                pm_header = f"X-Pm-Internal-Id: {pm_id}\r\n" if pm_id is not None else ""
+                result[uid] = {
+                    b"BODY[HEADER.FIELDS (X-PM-INTERNAL-ID)]": (pm_header + "\r\n").encode()
+                }
             elif b"BODY.PEEK[HEADER.FIELDS (LIST-ID)]" in keys:
                 header = self.state.list_id_headers.get((self.selected, uid))
                 if header is not None:

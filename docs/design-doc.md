@@ -162,11 +162,13 @@ All tools return JSON strings. All list-returning tools paginate (`limit` defaul
 Returns all mailboxes with clean name, `kind` (folder/label/system), message count, unread count.
 
 **`proton_list_messages`** — `readOnly`
-Params: `folder` (default `INBOX`), `unread_only`, `since` (ISO date), `limit`, `offset`.
-Returns envelope summaries newest-first: `uid`, `folder`, `from`, `to`, `subject`, `date`, `flags` (read/flagged/answered), `has_attachments`, `size`.
+Params: `folder` (default `INBOX`), `unread_only`, `since` (ISO date), `limit`, `offset`, `include_labels` (default false).
+Returns envelope summaries newest-first: `uid`, `folder`, `from`, `to`, `subject`, `date`, `flags` (read/flagged/answered), `has_attachments`, `size`, `labels`.
+
+`labels` has three meanings. `null`: not requested (`include_labels` false), or requested but unresolved: the source folder's `UIDVALIDITY` went stale between the listing and the resolution, or, in a fan-out, that address's resolution failed (it is named in `errors`). Never a guess. `[]`: requested, and the message has no labels. A list: its clean label names (no `Labels/` prefix). `proton_wait_for_message` returns the same summary shape and always carries `"labels": null` (it never resolves labels). Listing `All Mail` with `include_labels` also replaces `folder` with the message's real folder, together with `uid` and `uidvalidity` of that copy (UIDs are per mailbox, so the All Mail ones would name another message there; kept as `All Mail` if none is found). Bridge has no `X-GM-LABELS`, so labels are resolved per page, read-only, in one locked call: `FETCH BODY.PEEK[HEADER.FIELDS (X-PM-INTERNAL-ID)]` for the page's UIDs, then in every non-empty `Labels/*` mailbox (and, for the All Mail real folder, every real folder and system mailbox but All Mail) one `SEARCH` OR-chaining `HEADER X-Pm-Internal-Id <id>` (at most 50 ids per search) and a header `FETCH` of the hits. The join is on `X-Pm-Internal-Id` only, never UID or Message-ID; a copy without the header resolves to `labels: []` and keeps its `folder`. The header is sender-controllable, so only values in Proton's id alphabet (`^[A-Za-z0-9_=-]{1,200}$`) are ever put into a `SEARCH`; any other value is treated exactly as a missing header. An id found on more than one real-folder copy (a forged duplicate) gets no real folder: `folder` stays `All Mail`. Cost is about 0.16 s per mailbox scanned, so it is opt-in. Label and folder names are untrusted data.
 
 **`proton_search_messages`** — `readOnly`
-Params: `query` (free text → IMAP `TEXT`), optional structured filters: `from_`, `to`, `subject`, `since`, `before`, `unread_only`, `flagged_only`, `folder` (default: all real folders, **excluding All Mail**).
+Params: `query` (free text → IMAP `TEXT`), optional structured filters: `from_`, `to`, `subject`, `since`, `before`, `unread_only`, `flagged_only`, `folder` (default: all real folders, **excluding All Mail**), `include_labels` (default false; adds `labels` per hit as for `proton_list_messages`, `folder` is already the real one).
 Returns same envelope summaries + `folder` per hit. Searches folders sequentially; caps total results.
 
 **`proton_get_message`** — `readOnly`
