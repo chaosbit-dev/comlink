@@ -43,6 +43,9 @@ class MessageSummary(ComlinkModel):
     flags: MessageFlags = Field(default_factory=MessageFlags)
     has_attachments: bool = False
     size: int = 0
+    # None: not requested (include_labels false, or the page could not be resolved).
+    # []: requested, and the message carries no labels.
+    labels: list[str] | None = None
 
 
 class AttachmentInfo(ComlinkModel):
