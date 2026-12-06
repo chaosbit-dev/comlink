@@ -2,6 +2,41 @@
 # read it from `main` only. The first pattern a path matches decides its tier; a path no pattern names is tier 1.
 version: 1
 patterns:
-  # Warranty ceiling (kamino#481): every path is tier 2 until the post-cutover warranty ends, so the merge
-  # controller merges only tier 0 on its own. Delete this file after the warranty.
-  - {pattern: "**", tier: 2}
+  # The send path and what gates it.
+  - {pattern: "src/comlink/guardrails.py", tier: 2}       # recipient allowlist, rate limit, audit log
+  - {pattern: "src/comlink/bridge/smtp.py", tier: 2}      # the code that sends mail
+  - {pattern: "src/comlink/config.py", tier: 2}           # allow-send and read-only gates, TLS policy, password resolution
+  - {pattern: "src/comlink/drafts.py", tier: 2}           # approved-draft ledger
+  - {pattern: "src/comlink/server.py", tier: 2}           # the send gate takes effect at tool registration
+  - {pattern: "src/comlink/access.py", tier: 2}           # Cloudflare Access JWT check
+  - {pattern: "src/comlink/accounts.py", tier: 2}         # configured From addresses
+  - {pattern: "src/comlink/audit_context.py", tier: 2}    # audit context for every mutation
+  - {pattern: "src/comlink/errors.py", tier: 2}           # holds redact()
+  # Tests that prove those controls deny what they should: weakening one is a tier 2 change.
+  - {pattern: "tests/unit/test_guardrails.py", tier: 2}                  # allowlist, rate limit, audit log
+  - {pattern: "tests/unit/test_allowlist_bypass.py", tier: 2}            # recipient allowlist cannot be bypassed
+  - {pattern: "tests/unit/test_confirm_bypass.py", tier: 2}              # only a literal True confirm lets a send proceed
+  - {pattern: "tests/unit/test_self_approval.py", tier: 2}               # a session cannot approve its own draft
+  - {pattern: "tests/unit/test_draft_approval.py", tier: 2}              # only approved drafts are sent
+  - {pattern: "tests/unit/test_send_from_address.py", tier: 2}           # send and draft from configured split-mode addresses
+  - {pattern: "tests/unit/test_send_no_imap_ops.py", tier: 2}            # sending does no IMAP mutation
+  - {pattern: "tests/unit/test_smtp_send.py", tier: 2}                   # the SMTP send path
+  - {pattern: "tests/unit/test_gate_invisibility.py", tier: 2}           # a closed send gate hides send tools
+  - {pattern: "tests/unit/test_read_only_mode.py", tier: 2}              # read-only mode denies mutation
+  - {pattern: "tests/unit/test_rate_limit_boundary.py", tier: 2}         # rate limit holds at its boundary
+  - {pattern: "tests/unit/test_bcc_leakage.py", tier: 2}                 # Bcc recipients do not leak
+  - {pattern: "tests/unit/test_bcc_dropped_adversarial.py", tier: 2}     # Bcc-dropped reporting on saved drafts
+  - {pattern: "tests/unit/test_access.py", tier: 2}                      # Access JWT check rejects bad tokens
+  - {pattern: "tests/unit/test_config.py", tier: 2}                      # gates, TLS policy, password resolution
+  - {pattern: "tests/unit/test_secret_leakage.py", tier: 2}              # secrets do not appear in output
+  - {pattern: "tests/unit/test_redaction_adversarial.py", tier: 2}       # redact() resists crafted input
+  - {pattern: "tests/unit/test_client_visible_errors.py", tier: 2}       # only ComlinkError text reaches the client
+  - {pattern: "tests/unit/test_audit_mutations.py", tier: 2}             # every mutation is audited
+  - {pattern: "tests/unit/test_audit_transport_adversarial.py", tier: 2} # send audit entry: transport tag, no body or password
+  - {pattern: "tests/unit/test_no_expunge_codebase.py", tier: 2}         # the code never expunges mail
+  - {pattern: "tests/unit/test_deploy.py", tier: 2}                      # publish workflow: GITHUB_TOKEN, no registry credential
+  # Image build inputs.
+  - {pattern: "Dockerfile", tier: 2}       # what the image runs
+  - {pattern: ".dockerignore", tier: 2}    # what goes into the build context
+  - {pattern: "pyproject.toml", tier: 2}   # dependencies and entry points of the image
+  - {pattern: "uv.lock", tier: 2}          # locked dependency versions
