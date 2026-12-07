@@ -125,3 +125,76 @@ def test_not_allowlisted_text_points_to_draft_path() -> None:
     assert "proton_send_draft" in text
     assert "Approved" in text
     assert "leave the allowlist empty" not in text
+
+
+def test_malformed_ts_values_never_raise(tmp_path: Path) -> None:
+    log = tmp_path / "audit.jsonl"
+    _write(
+        log,
+        [
+            {"ts": 12345, "action": "send"},
+            {"ts": None, "action": "send"},
+            {"ts": "garbage", "action": "send"},
+            {"ts": "9999-12-31T23:59:59", "action": "send"},
+            {"ts": "2026-12-07T00:00:00", "action": "send"},
+            {"action": "send"},
+        ],
+    )
+    limiter, _ = _seed(log)
+    assert limiter.remaining_budget(MONO, 5) >= 0
+
+
+def test_truncated_read_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any) -> None:
+    import comlink.guardrails as guardrails
+
+    monkeypatch.setattr(
+        guardrails, "read_audit_tail", lambda *a, **k: ([{"ts": _ts(5), "action": "send"}], True)
+    )
+    with caplog.at_level("WARNING", logger="comlink.guardrails"):
+        _, count = _seed(tmp_path / "audit.jsonl")
+    assert count == 1
+    assert "truncated" in caplog.text
+
+
+def test_read_failure_warns_and_seeds_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    import comlink.guardrails as guardrails
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(guardrails, "read_audit_tail", boom)
+    with caplog.at_level("WARNING", logger="comlink.guardrails"):
+        _, count = _seed(tmp_path / "audit.jsonl")
+    assert count == 0
+    assert "Could not read audit log" in caplog.text
+
+
+async def test_create_server_seeds_health_check_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    import comlink.server as server_module
+    from comlink.server import create_server
+
+    from ..conftest import make_settings
+
+    log = tmp_path / "audit.jsonl"
+    now = time.time()
+    entries = [
+        {"ts": datetime.fromtimestamp(now - 60, UTC).isoformat(), "action": "send"},
+        {"ts": datetime.fromtimestamp(now - 30, UTC).isoformat(), "action": "send"},
+    ]
+    _write(log, entries)
+    captured: list[RateLimiter] = []
+
+    async def fake_health(settings: Any, imap: Any, limiter: RateLimiter, **kw: Any) -> Any:
+        captured.append(limiter)
+        return {}
+
+    monkeypatch.setattr(server_module, "health_check_impl", fake_health)
+    server = create_server(make_settings(allow_send=True, audit_log=log, send_max_per_hour=5))
+    await server.call_tool("proton_health_check", {})
+    assert captured[0].remaining_budget(time.monotonic(), 5) == 3

@@ -272,7 +272,10 @@ class RateLimiter:
             ts = _entry_ts(entry)
             if ts is None:
                 continue
-            age = max(0.0, wall_now - ts.timestamp())
+            try:
+                age = max(0.0, wall_now - ts.timestamp())
+            except (OverflowError, OSError, ValueError):
+                continue
             if age >= _SECONDS_PER_HOUR:
                 continue
             seeded.append(mono_now - age)
