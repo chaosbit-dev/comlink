@@ -1769,6 +1769,8 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
     # One process-lifetime rate limiter shared by the send tool and the health
     # check (§7.1). A per-call limiter would silently disable the limit.
     rate_limiter = RateLimiter()
+    # Rebuild the hourly budget from the audit log so a restart does not reset it.
+    rate_limiter.seed_from_audit(settings.audit_log.expanduser(), time.time(), time.monotonic())
     # Draft ledger beside the audit log (same writable volume): what proton_save_draft
     # wrote, so proton_send_draft only ever sends a draft Brandon approved.
     ledger = DraftLedger.from_settings(settings)
@@ -2345,7 +2347,10 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
                 Prefer proton_save_draft unless an immediate send is explicitly
                 wanted. `confirm` must be true — set it only when a human has
                 approved THIS exact outbound message. Recipients must pass the
-                configured allowlist and the hourly rate limit. To reply, pass BOTH
+                configured allowlist and the hourly rate limit. Direct send reaches
+                allowlisted recipients only; for anyone else, use the draft path:
+                proton_save_draft, Brandon approves by moving the draft into the
+                'Approved' folder, then proton_send_draft. To reply, pass BOTH
                 in_reply_to_uid and in_reply_to_folder. Proton saves the Sent copy
                 server-side. `from_address` is the configured address to send as
                 (required when several are configured, including for a reply; the

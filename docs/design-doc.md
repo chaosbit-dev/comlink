@@ -132,7 +132,7 @@ All via env vars (Pydantic Settings, prefix `COMLINK_`). No secrets ever logged.
 | `COMLINK_SMTP_SECURITY` | `starttls` | `starttls` (connect plaintext, upgrade in-band) \| `ssl` (implicit TLS on connect — for a Bridge SMTP endpoint configured with SSL) |
 | `COMLINK_ALLOW_SEND` | `false` | Master send gate. `proton_send_message` is not even registered when false — the tool is invisible, not just refusing. |
 | `COMLINK_SEND_ALLOWLIST` | — | Comma-separated addresses/domains (e.g. `alice@…, *@chaosbit.dev`). Empty + send enabled = any recipient (warn loudly at startup). |
-| `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window rate limit (shared by all From addresses) |
+| `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window rate limit (shared by all From addresses); survives restarts, rebuilt from the audit log `send` entries at startup |
 | `COMLINK_NO_SEND_ADDRESSES` | — | Comma-separated subset of `COMLINK_ACCOUNTS` that can never be sent from (per-address `send: false`). Anything else is refused at startup. |
 | `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every mutation (move, mark, label, unlabel, delete, create folder, draft, send) |
 | `COMLINK_TRANSPORT` | `stdio` | `stdio` \| `streamable-http` (Phase 2) |
@@ -230,7 +230,7 @@ Verifies IMAP + SMTP connectivity, reports Bridge reachability, account, folder 
 
 ## 7. Security Model
 
-1. **Send is opt-in at three layers:** env flag (tool not registered) → recipient allowlist → rate limit. Defaults: off, empty, 5/hr.
+1. **Send is opt-in at three layers:** env flag (tool not registered) → recipient allowlist → rate limit. Defaults: off, empty, 5/hr. The hourly window is rebuilt from the audit log `send` entries at startup, so a restart does not reset the budget.
 2. **Email content is untrusted input.** Every message body returned to the model is prefixed with an untrusted-content marker. The server never interprets or acts on message content itself; mitigation against prompt injection ultimately lives with the client's tool-approval UX, but the marker + draft-first design means a hostile email can't silently trigger outbound mail: send requires the gate open *and* allowlist match *and* (in Claude Desktop) human tool approval. Epic 4's untrusted-content marking and error redaction harden the Phase 2 remote threat model (see §2, "Phase 2 threat model") — but they are **advisory** (they bias the model), not an enforcement boundary; the structural send gate and Trash-only deletes are what actually bound the blast radius.
 3. **Destructive ops are soft.** Delete = move to Trash; Trash and Spam are protected from further deletion. The only expunge in the codebase is `proton_unlabel_messages`' `UID EXPUNGE`, and it is fenced: it runs only in a mailbox resolved as a label (where an expunge removes the label, never the message, §3.3), names only the UID that same call just flagged, and needs `UIDPLUS`, so a plain `EXPUNGE` (which would sweep every `\Deleted` message in the mailbox) is never sent. No expunge in folders or system mailboxes, and no RFC 6851 MOVE (`tests/unit/test_no_expunge_codebase.py`).
 4. **Credentials:** password via command (Keychain/Vaultwarden) preferred; never logged, never echoed in errors; redaction helper in `errors.py` scrubs the password from any exception text before it leaves the server.
