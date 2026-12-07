@@ -267,14 +267,14 @@ class RateLimiter:
             )
         seeded: list[float] = []
         for entry in entries:
-            if entry.get("action") != "send":
-                continue
-            ts = _entry_ts(entry)
-            if ts is None:
-                continue
             try:
+                if entry.get("action") != "send":
+                    continue
+                ts = _entry_ts(entry)
+                if ts is None:
+                    continue
                 age = max(0.0, wall_now - ts.timestamp())
-            except (OverflowError, OSError, ValueError):
+            except Exception:
                 continue
             if age >= _SECONDS_PER_HOUR:
                 continue

@@ -129,19 +129,25 @@ def test_not_allowlisted_text_points_to_draft_path() -> None:
 
 def test_malformed_ts_values_never_raise(tmp_path: Path) -> None:
     log = tmp_path / "audit.jsonl"
+    naive = datetime.fromtimestamp(WALL - 10, UTC).replace(tzinfo=None).isoformat()
     _write(
         log,
         [
             {"ts": 12345, "action": "send"},
             {"ts": None, "action": "send"},
+            {"ts": True, "action": "send"},
+            {"ts": [1], "action": "send"},
+            {"ts": {"a": 1}, "action": "send"},
             {"ts": "garbage", "action": "send"},
-            {"ts": "9999-12-31T23:59:59", "action": "send"},
-            {"ts": "2026-12-07T00:00:00", "action": "send"},
             {"action": "send"},
+            {"ts": naive, "action": "send"},
+            {"ts": _ts(20), "action": "send"},
         ],
     )
-    limiter, _ = _seed(log)
-    assert limiter.remaining_budget(MONO, 5) >= 0
+    limiter, count = _seed(log)
+    # Only the naive (read as UTC) and the well-formed entries count.
+    assert count == 2
+    assert limiter.remaining_budget(MONO, 5) == 3
 
 
 def test_truncated_read_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any) -> None:
