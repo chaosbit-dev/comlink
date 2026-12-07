@@ -29,6 +29,8 @@ from comlink.errors import SendBlocked
 logger = logging.getLogger("comlink.guardrails")
 
 _SECONDS_PER_HOUR = 3600.0
+# Far above the audit lines an hour can hold, so seeding never undercounts.
+_SEED_AUDIT_LIMIT = 10000
 
 # Default requesting-context transport tag (§6) when no real transport is threaded in
 # — i.e. the local stdio case. Call sites in server.py pass ``settings.transport``
@@ -222,8 +224,8 @@ class RateLimiter:
     Holds the timestamps of recent sends. ``check`` is called *before* a send
     and raises when the window is full; ``commit`` is called *after* a
     successful send so a failed send never burns budget. State is process-local
-    only (restart resets the budget — acceptable for v1; the audit JSONL is the
-    durable record). ``now`` is injected for deterministic tests.
+    only, but ``seed_from_audit`` rebuilds it from the audit JSONL at startup so a
+    restart does not reset the budget. ``now`` is injected for deterministic tests.
     """
 
     def __init__(self) -> None:
@@ -241,6 +243,42 @@ class RateLimiter:
             oldest = self._timestamps[0]
             retry_after = max(0, int(oldest + _SECONDS_PER_HOUR - now) + 1)
             raise SendBlocked.rate_limited(max_per_hour, retry_after)
+
+    def seed_from_audit(self, path: Path, wall_now: float, mono_now: float) -> int:
+        """Rebuild the window from ``send`` entries in the audit log; return how many.
+
+        Called once at startup so a restart does not reset the hourly budget. Direct
+        and approved-draft sends both log ``action: "send"`` and both count. Never
+        raises: a missing, empty or damaged log seeds nothing.
+        """
+        since = datetime.fromtimestamp(wall_now - _SECONDS_PER_HOUR, UTC)
+        try:
+            entries, truncated = read_audit_tail(path, since, _SEED_AUDIT_LIMIT)
+        except Exception:
+            logger.warning(
+                "Could not read audit log %s to seed the rate limit", path, exc_info=True
+            )
+            return 0
+        if truncated:
+            logger.warning(
+                "Audit log %s was truncated while seeding the rate limit; "
+                "the send budget may be undercounted",
+                path,
+            )
+        seeded: list[float] = []
+        for entry in entries:
+            if entry.get("action") != "send":
+                continue
+            ts = _entry_ts(entry)
+            if ts is None:
+                continue
+            age = max(0.0, wall_now - ts.timestamp())
+            if age >= _SECONDS_PER_HOUR:
+                continue
+            seeded.append(mono_now - age)
+        seeded.sort()
+        self._timestamps.extend(seeded)
+        return len(seeded)
 
     def commit(self, now: float) -> None:
         """Record a successful send at *now*."""

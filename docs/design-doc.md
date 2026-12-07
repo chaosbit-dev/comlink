@@ -132,7 +132,7 @@ All via env vars (Pydantic Settings, prefix `COMLINK_`). No secrets ever logged.
 | `COMLINK_SMTP_SECURITY` | `starttls` | `starttls` (connect plaintext, upgrade in-band) \| `ssl` (implicit TLS on connect — for a Bridge SMTP endpoint configured with SSL) |
 | `COMLINK_ALLOW_SEND` | `false` | Master send gate. `proton_send_message` is not even registered when false — the tool is invisible, not just refusing. |
 | `COMLINK_SEND_ALLOWLIST` | — | Comma-separated addresses/domains (e.g. `alice@…, *@chaosbit.dev`). Empty + send enabled = any recipient (warn loudly at startup). |
-| `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window rate limit (shared by all From addresses) |
+| `COMLINK_SEND_MAX_PER_HOUR` | `5` | Sliding-window rate limit (shared by all From addresses); survives restarts, rebuilt from the audit log `send` entries at startup |
 | `COMLINK_NO_SEND_ADDRESSES` | — | Comma-separated subset of `COMLINK_ACCOUNTS` that can never be sent from (per-address `send: false`). Anything else is refused at startup. |
 | `COMLINK_AUDIT_LOG` | `~/.comlink/audit.jsonl` | Append-only JSONL of every mutation (move, mark, label, unlabel, delete, create folder, draft, send) |
 | `COMLINK_TRANSPORT` | `stdio` | `stdio` \| `streamable-http` (Phase 2) |

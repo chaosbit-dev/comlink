@@ -138,9 +138,10 @@ class SendBlocked(ComlinkError):
     @classmethod
     def not_allowlisted(cls, addr: str) -> SendBlocked:
         return cls(
-            f"Recipient {addr} not in COMLINK_SEND_ALLOWLIST. Add the address (or a "
-            "'*@domain' wildcard) to COMLINK_SEND_ALLOWLIST, or leave the allowlist empty "
-            "to permit any recipient (not recommended)."
+            f"Recipient {addr} is not in COMLINK_SEND_ALLOWLIST, so it cannot be sent to "
+            f"directly. To send to {addr}: save the message with proton_save_draft, ask "
+            "Brandon to approve it by moving it into the 'Approved' folder in a Proton "
+            "client, then call proton_send_draft."
         )
 
     @classmethod
