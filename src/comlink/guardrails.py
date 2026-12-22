@@ -181,8 +181,34 @@ def send_audit_entry(
 # ---------------------------------------------------------------------------
 
 
+_ADDRESS_FORBIDDEN_CHARS = frozenset(',;<>"()[]:\\')
+
+
+def is_plain_address(addr: str) -> bool:
+    """Whether *addr* is exactly one plain address (``local@domain``).
+
+    Leading and trailing ASCII spaces are ignored. Anything that could carry a second
+    address, a display name, a comment or a header break is refused: more or fewer than
+    one ``@``, an empty local part or domain, whitespace, non-printable characters, and
+    any of ``, ; < > " ( ) [ ] : \\``.
+    """
+    candidate = addr.strip(" ")
+    if candidate.count("@") != 1:
+        return False
+    local, domain = candidate.split("@")
+    if not local or not domain:
+        return False
+    return all(
+        char.isprintable() and not char.isspace() and char not in _ADDRESS_FORBIDDEN_CHARS
+        for char in candidate
+    )
+
+
 def recipient_allowed(addr: str, allowlist: list[str]) -> bool:
     """Whether *addr* is permitted by *allowlist*.
+
+    An *addr* that is not one plain address (:func:`is_plain_address`) is refused in
+    every mode, including with an empty *allowlist*.
 
     Two forms only (deliberate v1 decision — no bare-domain matching):
 
@@ -193,9 +219,11 @@ def recipient_allowed(addr: str, allowlist: list[str]) -> bool:
     *allowlist* is expected to already be normalized (lowercased, blanks
     dropped) via :meth:`ComlinkSettings.parsed_allowlist`.
     """
+    if not is_plain_address(addr):
+        return False
     if not allowlist:
         return True
-    candidate = addr.strip().lower()
+    candidate = addr.strip(" ").lower()
     domain = candidate.rsplit("@", 1)[1] if "@" in candidate else ""
     for entry in allowlist:
         if entry == candidate:
@@ -206,10 +234,14 @@ def recipient_allowed(addr: str, allowlist: list[str]) -> bool:
 
 
 def check_allowlist(recipients: list[str], settings: ComlinkSettings) -> None:
-    """Raise :class:`SendBlocked` naming the first non-allowlisted recipient.
+    """Raise :class:`SendBlocked` naming the first malformed or non-allowlisted recipient.
 
-    No-op when the allowlist is empty (any-recipient mode — warned at startup).
+    Every recipient must be one plain address, in every mode. With an empty allowlist
+    (any-recipient mode — warned at startup) nothing else is checked.
     """
+    for addr in recipients:
+        if not is_plain_address(addr):
+            raise SendBlocked.malformed_recipient(addr)
     allowlist = settings.parsed_allowlist()
     if not allowlist:
         return

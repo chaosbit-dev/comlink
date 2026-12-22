@@ -87,11 +87,10 @@ class TestRecipientAllowedAdversarial:
         homoglyph = "victim@cha\u043esbit.dev"  # Cyrillic o (U+043E), built from escape
         assert recipient_allowed(homoglyph, ["*@chaosbit.dev"]) is False
 
-    def test_at_in_local_part_routes_to_allowed_domain_only(self) -> None:
-        # "a@b@chaosbit.dev": rsplit('@',1) -> domain chaosbit.dev. Per RFC the
-        # routing domain IS the part after the last @, so this stays in-domain.
-        # Documenting that this is a deliberate match, not a bypass to attacker.com.
-        assert recipient_allowed("evil@attacker.com@chaosbit.dev", ["*@chaosbit.dev"]) is True
+    def test_second_at_is_refused_whichever_domain_follows(self) -> None:
+        # A string with two "@" is not one plain address, so it is refused even when
+        # the text after the last "@" is an allowed domain.
+        assert recipient_allowed("evil@attacker.com@chaosbit.dev", ["*@chaosbit.dev"]) is False
         # The dangerous inverse — domain after last @ is the attacker — is blocked.
         assert recipient_allowed("alice@chaosbit.dev@attacker.com", ["*@chaosbit.dev"]) is False
 

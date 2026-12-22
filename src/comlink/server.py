@@ -65,6 +65,7 @@ from comlink.guardrails import (
     check_allowlist,
     create_folder_audit_entry,
     delete_audit_entry,
+    is_plain_address,
     mutation_audit_entry,
     read_audit_tail,
     record_audit,
@@ -1572,6 +1573,9 @@ async def send_draft_impl(
     envelope = _dedupe_preserve_order([*recipients["to"], *recipients["cc"], *recipients["bcc"]])
     if not envelope:
         raise SendBlocked.draft_no_recipients(message_id, record.get("bcc_persisted") is False)
+    for envelope_addr in envelope:
+        if not is_plain_address(envelope_addr):
+            raise SendBlocked.malformed_recipient(envelope_addr)
     outgoing = copy.deepcopy(found.message)
     # Keep only headers that describe the message; anything Bridge or the Proton client
     # added to the stored draft (internal ids, X-Pm-*) is not forwarded to recipients.

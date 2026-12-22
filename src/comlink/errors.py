@@ -145,6 +145,14 @@ class SendBlocked(ComlinkError):
         )
 
     @classmethod
+    def malformed_recipient(cls, addr: str) -> SendBlocked:
+        return cls(
+            f"Recipient {addr!r} is not one plain address, so nothing was sent. Pass one "
+            "plain address (name@example.com) per list item, with no display name, "
+            "comment, quotes, brackets or separators."
+        )
+
+    @classmethod
     def rate_limited(cls, max_per_hour: int, retry_after: int) -> SendBlocked:
         return cls(
             f"Send rate limit reached: {max_per_hour} message(s) per hour "
