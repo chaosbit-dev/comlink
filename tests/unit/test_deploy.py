@@ -105,18 +105,16 @@ def test_signs_and_attests() -> None:
     assert "sbom" not in build_step["with"] and "provenance" not in build_step["with"]
 
 
-# The publish steps use the same pinned actions as chaosbit-dev/obsidian-git-mcp@0865acf.
-PINNED = {
-    "docker/login-action": "8aa5831fb8d48d8f76594c7ddde61ae58019f550",
-    "sigstore/cosign-installer": "756fe2d284c7292c4e9b62c8a28f1e5629c59532",
-    "anchore/sbom-action": "66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c",
-}
+# The actions that log in, sign and attest. Only the names are fixed here: the SHAs live in the
+# workflow, where test_actions_are_sha_pinned requires a full commit SHA on every action.
+PUBLISH_ACTIONS = ("docker/login-action", "sigstore/cosign-installer", "anchore/sbom-action")
 
 
 def test_publish_steps_use_the_pinned_actions() -> None:
     uses = [s["uses"] for s in _steps(PUBLISH) if "uses" in s]
-    for action, sha in PINNED.items():
-        assert f"{action}@{sha}" in uses, action
+    for action in PUBLISH_ACTIONS:
+        pinned = re.compile(rf"{re.escape(action)}@[0-9a-f]{{40}}")
+        assert any(pinned.fullmatch(u) for u in uses), action
     runs = _run_text(PUBLISH)
     assert "go install" not in runs  # no cosign built from source
     assert "docker login" not in runs  # login only through the pinned action
