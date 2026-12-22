@@ -96,6 +96,12 @@ class ComlinkSettings(BaseSettings):
     # individual addresses read-only.
     no_send_addresses: str = ""
     audit_log: Path = Path("~/.comlink/audit.jsonl")
+    # File holding the Home Assistant webhook URL for send / bulk-change notifications
+    # (COMLINK_NOTIFY_URL_FILE). Unset = notifications off. A file, not an env var, because
+    # the URL is a credential; it is read at call time so a Secret created later takes effect.
+    notify_url_file: Path | None = None
+    # A bulk change is a single call that changed at least this many messages.
+    notify_bulk_threshold: int = Field(default=10, ge=1)
 
     transport: Literal["stdio", "streamable-http"] = "stdio"
     http_host: str = "127.0.0.1"

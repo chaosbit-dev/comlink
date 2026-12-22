@@ -325,7 +325,7 @@ Entry point: `comlink = "comlink.server:main"` in `pyproject.toml` `[project.scr
 
 1. **Attachment fetch:** v2 candidate — `proton_get_attachment(uid, folder, index, dest_dir)` with size cap and dest restricted to `~/Downloads`. Worth it, or is metadata enough?
 2. **HTML→text strategy:** stdlib-only stripping vs. adding `html2text` as the one extra dep. Decide in Epic 1 when real newsletters hit the parser.
-3. **Audit log → ntfy:** push a notification on every send? Cheap to add given existing ntfy infra; decide in Epic 3.
+3. **Audit log → ntfy:** push a notification on every send? **Answered:** yes, but through Home Assistant, not ntfy. Every successful send (direct and approved draft) and every move/mark/label/unlabel/delete call that changed at least `COMLINK_NOTIFY_BULK_THRESHOLD` (default 10) messages POSTs `{title, message, subject}` to the webhook URL in `COMLINK_NOTIFY_URL_FILE`. The notice names the address, recipients or folder and the count, never a subject or body. Best effort and capped at 5 s: it never changes an operation's result. Bulk notices are limited to one per address and action per 5 minutes.
 4. **Dispatch convergence:** once Comlink is proven, does Dispatch's `agent@chaosbit.dev` flow become a second Comlink instance with `COMLINK_ALLOW_SEND=true` and a tight allowlist? Park until both exist.
 
 ---
