@@ -45,12 +45,15 @@ class Hook:
         self.requests: list[httpx.Request] = []
         self.status = 200
         self.delay = 0.0
+        self.headers: dict[str, str] = {}
+        self.completed = 0
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         if self.delay:
             await anyio.sleep(self.delay)
-        return httpx.Response(self.status)
+        self.completed += 1
+        return httpx.Response(self.status, headers=self.headers)
 
     @property
     def bodies(self) -> list[dict[str, str]]:
@@ -386,6 +389,20 @@ class TestBulkNoticeLimit:
         await _move(settings, 10)
         assert "plus" not in hook.bodies[2]["message"]
 
+    async def test_window_is_exactly_five_minutes(
+        self, tmp_path: Path, url_file: Path, hook: Hook, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(notify_module, "_now", lambda: clock[0])
+        settings = _settings(tmp_path, url_file)
+        await _move(settings, 10)
+        clock[0] = 1000.0 + 299
+        await _move(settings, 10)
+        assert len(hook.requests) == 1
+        clock[0] = 1000.0 + 300.5
+        await _move(settings, 10)
+        assert len(hook.requests) == 2
+
     async def test_window_is_per_address_and_action(
         self, tmp_path: Path, url_file: Path, hook: Hook
     ) -> None:
@@ -447,6 +464,72 @@ class TestFailedPostWithConcurrentCalls:
         )
 
 
+async def _cancel_mid_post(hook: Hook, call: Any) -> None:
+    """Run *call* and cancel its caller while the POST is in flight."""
+    hook.delay = 0.1
+    with anyio.CancelScope() as scope:
+
+        async def canceller() -> None:
+            await anyio.sleep(0.02)
+            scope.cancel()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(canceller)
+            await call()
+
+
+class TestCancelledCaller:
+    async def test_send_push_still_completes(
+        self, tmp_path: Path, url_file: Path, hook: Hook, smtp_calls: list[EmailMessage]
+    ) -> None:
+        settings = _settings(tmp_path, url_file)
+        await _cancel_mid_post(hook, lambda: _send(settings))
+        assert len(smtp_calls) == 1
+        assert hook.completed == 1
+
+    async def test_bulk_notice_is_delivered_with_the_carried_count(
+        self, tmp_path: Path, url_file: Path, hook: Hook, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(notify_module, "_now", lambda: clock[0])
+        settings = _settings(tmp_path, url_file)
+        await _move(settings, 10)
+        for _ in range(3):
+            clock[0] += 10
+            await _move(settings, 10)
+        clock[0] += 400
+        await _cancel_mid_post(hook, lambda: _move(settings, 10))
+        assert hook.completed == 2
+        assert hook.bodies[1]["message"].endswith(
+            "plus 3 further bulk change(s) since the last notice"
+        )
+
+    async def test_unsent_bulk_notice_gives_the_slot_back_on_base_exception(
+        self, tmp_path: Path, url_file: Path, hook: Hook, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr(notify_module, "_now", lambda: clock[0])
+        settings = _settings(tmp_path, url_file)
+        await _move(settings, 10)
+        for _ in range(3):
+            clock[0] += 10
+            await _move(settings, 10)
+        clock[0] += 400
+
+        async def cancelled(*args: Any, **kwargs: Any) -> bool:
+            raise anyio.get_cancelled_exc_class()
+
+        real = notify_module.notify
+        monkeypatch.setattr(notify_module, "notify", cancelled)
+        with pytest.raises(anyio.get_cancelled_exc_class()):
+            await _move(settings, 10)
+        monkeypatch.setattr(notify_module, "notify", real)
+        await _move(settings, 10)
+        assert hook.bodies[1]["message"].endswith(
+            "plus 4 further bulk change(s) since the last notice"
+        )
+
+
 class TestFailuresNeverChangeTheResult:
     async def test_server_error(
         self,
@@ -470,14 +553,15 @@ class TestFailuresNeverChangeTheResult:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         hook.status = 302
+        hook.headers = {"Location": "http://elsewhere.example.test/landing"}
         settings = _settings(tmp_path, url_file)
         await _send(settings)
-        assert len(hook.requests) == 1
+        assert len(hook.requests) == 1  # the Location was not followed
         assert "Notification rejected (HTTP 302)" in caplog.text
         # For a bulk call the slot is released, so the next call tries again.
         await _move(settings, 10)
         await _move(settings, 10)
-        assert len(hook.requests) == 3
+        assert [str(r.url) for r in hook.requests] == [URL, URL, URL]
 
     async def test_timeout_is_capped(
         self,

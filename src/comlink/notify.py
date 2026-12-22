@@ -111,7 +111,9 @@ async def notify(settings: ComlinkSettings | None, payload: dict[str, str]) -> b
         return False
     token = _in_notify.set(True)
     try:
-        with anyio.fail_after(NOTIFY_TIMEOUT):
+        # Shielded: a caller cancelled mid-POST (client disconnect) must not lose the push
+        # for an operation that already happened. The 5 s cap still applies.
+        with anyio.fail_after(NOTIFY_TIMEOUT, shield=True):
             # In a thread that fail_after may abandon: a blocking read cannot be cancelled.
             url = await anyio.to_thread.run_sync(_read_url, settings, abandon_on_cancel=True)
             if url is None:
@@ -192,15 +194,20 @@ async def notify_bulk(
     message = f"{action} {count} message(s) in {folder} as {who}"
     if carried:
         message += f", plus {carried} further bulk change(s) since the last notice"
-    sent = await notify(
-        settings,
-        {
-            "title": "Comlink bulk change",
-            "message": message + _by_principal(),
-            "subject": f"comlink bulk {action} {audit_timestamp()}",
-        },
-    )
-    if not sent:
-        # Add, don't assign: calls suppressed while this POST was in flight bumped pending.
-        window.last_sent = previous
-        window.pending += carried + 1
+    sent = False
+    try:
+        sent = await notify(
+            settings,
+            {
+                "title": "Comlink bulk change",
+                "message": message + _by_principal(),
+                "subject": f"comlink bulk {action} {audit_timestamp()}",
+            },
+        )
+    finally:
+        if not sent:
+            # Any exit that did not send (a failed POST, or BaseException such as a
+            # cancellation, which propagates) gives the slot back. Add, don't assign: calls
+            # suppressed while this POST was in flight bumped pending.
+            window.last_sent = previous
+            window.pending += carried + 1
