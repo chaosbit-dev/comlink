@@ -65,6 +65,7 @@ from comlink.guardrails import (
     check_allowlist,
     create_folder_audit_entry,
     delete_audit_entry,
+    is_plain_address,
     mutation_audit_entry,
     read_audit_tail,
     record_audit,
@@ -1389,9 +1390,11 @@ async def send_message_impl(
     to, cc, bcc = list(to or []), list(cc or []), list(bcc or [])
     _validate_reply_params(in_reply_to_uid, in_reply_to_folder)
     _require_recipients(to, cc, bcc)
+    # Layer-2 allowlist, then layer-3 rate limit — both before any network send. The
+    # check sees every entry as given (blank or all-space ones are ignored), before
+    # de-duplication can fold a malformed twin into a valid address.
+    check_allowlist([addr for addr in [*to, *cc, *bcc] if addr.strip(" ")], settings)
     envelope_recipients = _dedupe_preserve_order([*to, *cc, *bcc])
-    # Layer-2 allowlist, then layer-3 rate limit — both before any network send.
-    check_allowlist(envelope_recipients, settings)
     now = time.monotonic()
     # Reserve the rate-limit slot atomically *before* the await points below, so
     # concurrent sends (routine under the remote streamable-http transport) can't
@@ -1572,6 +1575,9 @@ async def send_draft_impl(
     envelope = _dedupe_preserve_order([*recipients["to"], *recipients["cc"], *recipients["bcc"]])
     if not envelope:
         raise SendBlocked.draft_no_recipients(message_id, record.get("bcc_persisted") is False)
+    for envelope_addr in envelope:
+        if not is_plain_address(envelope_addr):
+            raise SendBlocked.malformed_recipient(envelope_addr)
     outgoing = copy.deepcopy(found.message)
     # Keep only headers that describe the message; anything Bridge or the Proton client
     # added to the stored draft (internal ids, X-Pm-*) is not forwarded to recipients.

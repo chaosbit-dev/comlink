@@ -196,6 +196,9 @@ structural layers**:
 2. **Recipient allowlist.** With send enabled, every recipient must match `COMLINK_SEND_ALLOWLIST`
    (exact address or `*@domain`). A non-matching recipient is rejected by name. An **empty**
    allowlist means any-recipient mode and is warned about loudly at startup — set the allowlist.
+   Each recipient must also be one plain address (`name@example.com`: one `@`, no display name,
+   comma, semicolon, quotes, brackets or whitespace), in every mode and on both send paths
+   (`proton_send_message` and `proton_send_draft`).
 3. **Confirm + rate limit.** The call must assert `confirm: true` (schema-required), and sends are
    capped at `COMLINK_SEND_MAX_PER_HOUR` (default 5) on a sliding window. Every send is written to
    the audit log.
