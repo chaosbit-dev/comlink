@@ -1,0 +1,15 @@
+# comlink's open operator steps. Read by the merge gate from `main`, never from a pull request's head.
+# Format and rules: kamino `cli/src/kamino_cli/tiers.py` (parse_steps).
+#
+# An `after-merge` step goes on the operator's queue when the PR merges and may declare no checks. The gate refuses
+# an origin labelled `kamino:operator-step:after-merge` until its step is declared here. Declare steps only for OPEN
+# origin issues, and delete them once the issue closes.
+version: 1
+steps:
+  # #33 (notify on send and bulk change): once the deployment side has merged too, the operator creates the
+  # notification Secret from the template there. Until then the code only logs its startup warning. Then one real
+  # send and one bulk change each reach the phone.
+  - id: comlink-ha-notify-secret
+    origin: 33
+    when: after-merge
+    checks: []
