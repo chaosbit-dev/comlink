@@ -427,6 +427,26 @@ class TestBulkNoticeLimit:
         )
 
 
+class TestFailedPostWithConcurrentCalls:
+    async def test_calls_suppressed_during_a_failing_post_stay_counted(
+        self, tmp_path: Path, url_file: Path, hook: Hook
+    ) -> None:
+        hook.delay = 0.05
+        hook.status = 500
+        settings = _settings(tmp_path, url_file)
+        async with anyio.create_task_group() as group:
+            for _ in range(3):
+                group.start_soon(_move, settings, 10)
+        assert len(hook.requests) == 1
+        hook.status = 200
+        hook.delay = 0.0
+        await _move(settings, 10)
+        # 2 suppressed during the failed POST + the failed notice itself.
+        assert hook.bodies[1]["message"].endswith(
+            "plus 3 further bulk change(s) since the last notice"
+        )
+
+
 class TestFailuresNeverChangeTheResult:
     async def test_server_error(
         self,
@@ -442,11 +462,22 @@ class TestFailuresNeverChangeTheResult:
         assert "Notification rejected (HTTP 500)" in caplog.text
 
     async def test_redirect_is_a_failure_and_not_followed(
-        self, tmp_path: Path, url_file: Path, hook: Hook, smtp_calls: list[EmailMessage]
+        self,
+        tmp_path: Path,
+        url_file: Path,
+        hook: Hook,
+        smtp_calls: list[EmailMessage],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         hook.status = 302
-        await _send(_settings(tmp_path, url_file))
+        settings = _settings(tmp_path, url_file)
+        await _send(settings)
         assert len(hook.requests) == 1
+        assert "Notification rejected (HTTP 302)" in caplog.text
+        # For a bulk call the slot is released, so the next call tries again.
+        await _move(settings, 10)
+        await _move(settings, 10)
+        assert len(hook.requests) == 3
 
     async def test_timeout_is_capped(
         self,
@@ -528,6 +559,26 @@ class TestUrlNeverLogged:
         assert len(hook.requests) == 3
         for needle in (URL, WEBHOOK_ID, "/api/webhook", "ha.example.test"):
             assert needle not in caplog.text
+
+    async def test_child_loggers_of_httpcore_are_silenced_too(
+        self,
+        tmp_path: Path,
+        url_file: Path,
+        smtp_calls: list[EmailMessage],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # httpcore logs through child loggers and its trace names the target host.
+        async def chatty(request: httpx.Request) -> httpx.Response:
+            for name in ("httpx", "httpcore.connection", "httpcore.http11"):
+                logging.getLogger(name).debug("connect host=%s", request.url.host)
+            return httpx.Response(200)
+
+        monkeypatch.setattr(notify_module, "_transport", httpx.MockTransport(chatty))
+        for name in ("httpx", "httpcore.connection", "httpcore.http11"):
+            caplog.set_level(logging.DEBUG, logger=name)
+        await _send(_settings(tmp_path, url_file))
+        assert "ha.example.test" not in caplog.text
 
     async def test_httpx_logging_is_untouched_outside_a_notification(
         self, caplog: pytest.LogCaptureFixture

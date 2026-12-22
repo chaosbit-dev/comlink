@@ -44,7 +44,17 @@ class _DropHttpxDuringNotify(logging.Filter):
         return not _in_notify.get()
 
 
-for _name in ("httpx", "httpcore"):
+# A logger's filters do not apply to records from its children, and httpcore logs through
+# child loggers (its DEBUG trace includes the target host), so name each one.
+for _name in (
+    "httpx",
+    "httpcore",
+    "httpcore.connection",
+    "httpcore.http11",
+    "httpcore.http2",
+    "httpcore.proxy",
+    "httpcore.socks",
+):
     logging.getLogger(_name).addFilter(_DropHttpxDuringNotify())
 
 # Tests inject an httpx stub transport here; production leaves it None.
@@ -102,7 +112,8 @@ async def notify(settings: ComlinkSettings | None, payload: dict[str, str]) -> b
     token = _in_notify.set(True)
     try:
         with anyio.fail_after(NOTIFY_TIMEOUT):
-            url = _read_url(settings)
+            # In a thread that fail_after may abandon: a blocking read cannot be cancelled.
+            url = await anyio.to_thread.run_sync(_read_url, settings, abandon_on_cancel=True)
             if url is None:
                 return False
             async with httpx.AsyncClient(
@@ -190,4 +201,6 @@ async def notify_bulk(
         },
     )
     if not sent:
-        window.last_sent, window.pending = previous, carried + 1
+        # Add, don't assign: calls suppressed while this POST was in flight bumped pending.
+        window.last_sent = previous
+        window.pending += carried + 1
