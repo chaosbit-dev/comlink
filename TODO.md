@@ -22,8 +22,9 @@ below is QA closeout + optional future work — no roadmap milestones remain.
       send in an hour → rate-limited.
 
 ## Optional / future (design-doc §12 open questions — not milestones)
-- [ ] **Audit → ntfy on send** (design Open Q3). Cheap given existing ntfy infra;
-      a worthwhile tripwire now that send is internet-exposed (push on every send).
+- [x] **Audit → push on send** (design Open Q3). Paging goes through Home Assistant now,
+      not ntfy: every send and every bulk change posts to a webhook
+      (`COMLINK_NOTIFY_URL_FILE`, `src/comlink/notify.py`).
 - [ ] **Attachment fetch (v2):** `proton_get_attachment(uid, folder, index, dest_dir)`
       with a size cap and dest restricted to `~/Downloads`.
 - [ ] **Dispatch convergence:** `agent@chaosbit.dev` as a second Comlink instance

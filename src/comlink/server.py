@@ -58,6 +58,7 @@ from comlink.drafts import (
     recipients_differ,
 )
 from comlink.errors import ComlinkError, SendBlocked, redacted_message
+from comlink.notify import notify_bulk, notify_send, url_file_readable
 from comlink.guardrails import (
     AUDIT_TAIL_MAX_LIMIT,
     RateLimiter,
@@ -950,6 +951,9 @@ async def move_messages_impl(
             extra={"dest_folder": destination_folder},
         ),
     )
+    await notify_bulk(
+        settings, action="move", folder=result.folder, count=len(result.succeeded), address=address
+    )
     payload = result.model_dump()
     payload["destination"] = destination_folder
     return payload
@@ -981,6 +985,9 @@ async def mark_messages_impl(
             message_ids=aligned_message_ids(found, [*result.succeeded, *failed]),
             extra={"mark": mark},
         ),
+    )
+    await notify_bulk(
+        settings, action="mark", folder=result.folder, count=len(result.succeeded), address=address
     )
     payload = result.model_dump()
     payload["mark"] = mark
@@ -1014,6 +1021,13 @@ async def label_messages_impl(
             extra={"label": label},
         ),
     )
+    await notify_bulk(
+        settings,
+        action="label",
+        folder=result.folder,
+        count=len(result.succeeded),
+        address=address,
+    )
     payload = result.model_dump()
     payload["label"] = label
     return payload
@@ -1043,6 +1057,13 @@ async def unlabel_messages_impl(
             address=address,
             message_ids=aligned_message_ids(found, [*result.succeeded, *failed]),
         ),
+    )
+    await notify_bulk(
+        settings,
+        action="unlabel",
+        folder=result.folder,
+        count=len(result.succeeded),
+        address=address,
     )
     payload = result.model_dump()
     payload["label"] = label
@@ -1077,6 +1098,13 @@ async def delete_messages_impl(
 
     # Exactly one audit entry per successful delete call (§5, §7.5).
     record_audit(settings, build)
+    await notify_bulk(
+        settings,
+        action="delete",
+        folder=result.folder,
+        count=len(result.succeeded),
+        address=address,
+    )
     payload = result.model_dump()
     payload["destination"] = "Trash"
     return payload
@@ -1435,6 +1463,9 @@ async def send_message_impl(
             from_address=sender,
         ),
     )
+    await notify_send(
+        settings, sender=sender, recipients=envelope_recipients, message_id=message_id
+    )
     return SendResult(message_id=message_id, recipients=envelope_recipients).model_dump()
 
 
@@ -1648,6 +1679,7 @@ async def send_draft_impl(
             },
         ),
     )
+    await notify_send(settings, sender=sender, recipients=envelope, message_id=sent_id)
     return {
         **SendResult(message_id=sent_id, recipients=envelope).model_dump(),
         "draft_message_id": record["message_id"],
@@ -1788,6 +1820,17 @@ def create_server(settings: ComlinkSettings | None = None) -> MCPServer:
             "COMLINK_ALLOW_SEND is true with an EMPTY COMLINK_SEND_ALLOWLIST: "
             "proton_send_message can send to ANY recipient. Set COMLINK_SEND_ALLOWLIST "
             "to restrict outbound mail."
+        )
+
+    if (
+        settings.allow_send
+        and not settings.read_only
+        and (settings.notify_url_file is None or not url_file_readable(settings))
+    ):
+        logger.warning(
+            "COMLINK_ALLOW_SEND is true but send notifications are OFF: "
+            "COMLINK_NOTIFY_URL_FILE is unset or unreadable. A mistaken or injected send "
+            "will not be pushed to the operator."
         )
 
     # INFO-1: the Access gate middleware only wires into the streamable-http path
