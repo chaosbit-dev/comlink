@@ -58,7 +58,6 @@ from comlink.drafts import (
     recipients_differ,
 )
 from comlink.errors import ComlinkError, SendBlocked, redacted_message
-from comlink.notify import notify_bulk, notify_send, url_file_readable
 from comlink.guardrails import (
     AUDIT_TAIL_MAX_LIMIT,
     RateLimiter,
@@ -84,6 +83,7 @@ from comlink.models import (
     SendGateStatus,
     SendResult,
 )
+from comlink.notify import notify_bulk, notify_send, url_file_readable
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp

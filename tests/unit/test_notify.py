@@ -368,7 +368,7 @@ class TestBulkNoticeLimit:
         self, tmp_path: Path, url_file: Path, hook: Hook, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         clock = [1000.0]
-        monkeypatch.setattr(notify_module.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(notify_module, "_now", lambda: clock[0])
         settings = _settings(tmp_path, url_file)
         await _move(settings, 10)
         clock[0] += 60

@@ -60,6 +60,10 @@ class _BulkWindow:
 _bulk_windows: dict[tuple[str, str], _BulkWindow] = {}
 
 
+def _now() -> float:
+    return time.monotonic()
+
+
 def reset_bulk_windows() -> None:
     """Forget every bulk notice window (tests; a restart does the same)."""
     _bulk_windows.clear()
@@ -136,11 +140,12 @@ async def notify_send(
     listed = ", ".join(recipients[:MAX_LISTED_RECIPIENTS])
     if len(recipients) > MAX_LISTED_RECIPIENTS:
         listed += f" +{len(recipients) - MAX_LISTED_RECIPIENTS} more"
+    message = f"from {sender} to {listed} ({len(recipients)} recipient(s))"
     await notify(
         settings,
         {
             "title": "Comlink sent mail",
-            "message": f"from {sender} to {listed} ({len(recipients)} recipient(s)){_by_principal()}",
+            "message": message + _by_principal(),
             "subject": f"comlink send {message_id}",
         },
     )
@@ -167,7 +172,7 @@ async def notify_bulk(
         return
     who = address or settings.username
     window = _bulk_windows.setdefault((who, action), _BulkWindow())
-    now = time.monotonic()
+    now = _now()
     if window.last_sent is not None and now - window.last_sent < BULK_NOTICE_WINDOW:
         window.pending += 1
         return
