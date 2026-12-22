@@ -1390,9 +1390,11 @@ async def send_message_impl(
     to, cc, bcc = list(to or []), list(cc or []), list(bcc or [])
     _validate_reply_params(in_reply_to_uid, in_reply_to_folder)
     _require_recipients(to, cc, bcc)
+    # Layer-2 allowlist, then layer-3 rate limit — both before any network send. The
+    # check sees every entry as given (blank or all-space ones are ignored), before
+    # de-duplication can fold a malformed twin into a valid address.
+    check_allowlist([addr for addr in [*to, *cc, *bcc] if addr.strip(" ")], settings)
     envelope_recipients = _dedupe_preserve_order([*to, *cc, *bcc])
-    # Layer-2 allowlist, then layer-3 rate limit — both before any network send.
-    check_allowlist(envelope_recipients, settings)
     now = time.monotonic()
     # Reserve the rate-limit slot atomically *before* the await points below, so
     # concurrent sends (routine under the remote streamable-http transport) can't

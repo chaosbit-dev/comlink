@@ -189,11 +189,12 @@ def is_plain_address(addr: str) -> bool:
 
     Leading and trailing ASCII spaces are ignored. Anything that could carry a second
     address, a display name, a comment or a header break is refused: more or fewer than
-    one ``@``, an empty local part or domain, whitespace, non-printable characters, and
+    one ``@``, an encoded word (``=?``), an empty local part or domain, whitespace,
+    non-printable characters, and
     any of ``, ; < > " ( ) [ ] : \\``.
     """
     candidate = addr.strip(" ")
-    if candidate.count("@") != 1:
+    if candidate.count("@") != 1 or "=?" in candidate:
         return False
     local, domain = candidate.split("@")
     if not local or not domain:

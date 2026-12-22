@@ -43,6 +43,12 @@ MALFORMED = [
     "a@",
     "a",
     "",
+    "b,a@example.com",
+    "b;a@example.com",
+    "<a@example.com>",
+    '"b"@example.com',
+    "=?utf-8?q?x=40other.test=2Ca?=@example.com",
+    "=?utf-8?b?eEBvdGhlci50ZXN0LGE=?=@example.com",
 ]
 
 PLAIN = [
@@ -53,6 +59,8 @@ PLAIN = [
     "a.b-c_d@example.com",
     "élève@example.com",
     "  a@example.com  ",
+    "a=b@example.com",
+    "a?b@example.com",
 ]
 
 
@@ -129,6 +137,8 @@ class TestDirectSend:
             "x@other.test@example.com",
             "x@other.test\r\n@example.com",
             "Name <a@example.com>",
+            "=?utf-8?q?x=40other.test=2Ca?=@example.com",
+            "=?utf-8?b?eEBvdGhlci50ZXN0LGE=?=@example.com",
         ],
     )
     async def test_refused_before_smtp_or_rate_limit(
@@ -194,3 +204,40 @@ class TestApprovedDraft:
         env.box.approve(_uid_of(env), edit)
         await env.send(saved["message_id"])
         assert smtp_calls[0]["envelope"] == ["named@example.org"]
+
+
+class TestBeforeDedupe:
+    async def _send(self, tmp_path: Path, **kwargs: Any) -> None:
+        settings = make_settings(
+            username="me@example.com",
+            send_allowlist="*@example.com",
+            audit_log=tmp_path / "audit.jsonl",
+        )
+        await send_message_impl(
+            settings,
+            object(),  # type: ignore[arg-type]
+            RateLimiter(),
+            body_text="b",
+            confirm=True,
+            **kwargs,
+        )
+
+    async def test_malformed_twin_of_a_valid_address_is_refused(
+        self, tmp_path: Path, captured_send: list[dict[str, Any]]
+    ) -> None:
+        with pytest.raises(SendBlocked, match="not one plain address"):
+            await self._send(tmp_path, to=["a@example.com"], cc=["a@example.com\r\n"])
+        assert captured_send == []
+
+    async def test_crlf_only_entry_is_refused(
+        self, tmp_path: Path, captured_send: list[dict[str, Any]]
+    ) -> None:
+        with pytest.raises(SendBlocked, match="not one plain address"):
+            await self._send(tmp_path, to=["a@example.com"], cc=["\r\n"])
+        assert captured_send == []
+
+    async def test_blank_entry_is_still_ignored(
+        self, tmp_path: Path, captured_send: list[dict[str, Any]]
+    ) -> None:
+        await self._send(tmp_path, to=["a@example.com"], cc=["  ", ""])
+        assert captured_send[0]["recipients"] == ["a@example.com"]
